@@ -130,7 +130,7 @@ sessionId → turn → {
 1. **`retrievals` 记录 `accepted=false` 的命中**。只记 citations 只能知道用了哪几篇，不知道有多少篇明明召回却被阈值挡下 —— 后者才是「引用准确率」的分母。
 2. **`sceneSource` 区分四种失败**：`rule-miss:low-confidence` / `rule-miss:call-failed` / `rule-miss:model-unknown` / `llm`。这四种在运维上的处理完全不同，混成一个「识别失败」就白记了。
 
-字段刻意与 Langfuse 的 generation 对齐（model / promptVersion / usage / latency），接真模型之后换出口只需改成推 ingestion API，不用改数据结构。
+字段按 trace → span → generation 的通用层级设计（model / promptVersion / usage / latency），接真模型之后外送观测平台只需加一个出口实现，不用改数据结构。
 
 ---
 
@@ -223,4 +223,4 @@ src/main/resources/
   真实模型未经联调验证（本机无 key），`fixture` 模式验证的是调用、解析、校验与降级链路，不是模型效果
 - 未接真实 ES：内存实现等价于单机倒排，语料上万条后需要切换
 - `LocalSessionMutex` 只在单实例下成立，多实例必须换 Redis 锁
-- trace 只存内存环形缓冲 + 日志，没有做持久化与按维度聚合；接 Langfuse 或 ClickHouse 是按设计预留的下一步
+- trace 只存内存环形缓冲 + 日志，没有做持久化与按维度聚合；落 ELK / ClickHouse 或走 OTLP 外送是按设计预留的下一步

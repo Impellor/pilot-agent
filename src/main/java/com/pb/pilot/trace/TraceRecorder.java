@@ -15,11 +15,11 @@ import java.util.stream.Collectors;
 /**
  * 轨迹记录器：一行 JSON 落到日志，同时留一份在内存环形缓冲里供接口查询。
  *
- * <p>为什么是「日志 + 内存」而不是直接上 Langfuse：当前系统没有外部依赖，
- * 引一个 Postgres + ClickHouse + Redis + MinIO 的四件套只为看 trace 不划算。
+ * <p>为什么是「日志 + 内存」而不是直接上观测平台：当前系统没有外部依赖，
+ * 引一套 Postgres + ClickHouse + Redis + MinIO 的四件套只为看 trace 不划算。
  * 这里先保证 trace 的<b>结构</b>是对的（session → turn → retrieval / llm / tools），
- * 等真正接了模型、有了 token 与成本需要聚合，再把出口换成 Langfuse 的 ingestion API。
- * 数据结构已经按它的 generation 字段对齐，换出口不用改模型。
+ * 等真正接了模型、有了 token 与成本需要聚合，再把出口换成外送实现。
+ * 数据结构按 trace → span → generation 的通用层级设计，换出口不用改模型。
  *
  * <p>日志用单行 JSON：grep 一条会话、awk 统计通过率、导入 ELK 都能直接吃。
  */

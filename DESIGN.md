@@ -69,7 +69,7 @@
 | Elasticsearch kNN | 文档检索（向量 + BM25 混合） | 复用现有 ES 集群，不引入向量库；混合排序比纯向量准 |
 | MySQL | 术语表、文档元数据、会话归档 | 需要事务与关系查询的部分 |
 | Redis | 会话状态、会话互斥、热点缓存、限流 | 跨实例、跨发版存活；TTL 天然适配会话生命周期 |
-| Langfuse | 链路追踪、评分回写 | 与评测中台共用一套观测 |
+| OpenTelemetry（GenAI 语义） | 链路追踪、指标外送（预留） | 采集层用通用语义约定，后端在 ELK / ClickHouse / 商业 APM 之间可换，不绑定单一 SaaS |
 
 **双栈叙事（面试口径）**：Python + LangGraph 做流程原型，确认状态机边界后由 Java 重写编排层，原因是生产环境要接现有网关、监控与发布流程，Python 服务运维成本过高。这不是「不会用」，是「知道框架该放哪一层」。
 
@@ -282,7 +282,7 @@ yh:rate:{customerId}        限流令牌
 |---|---|---|
 | P0（1 周） | 状态机 + 术语归一 + 内存检索 + Mock 工具 + 聊天页 | 走通一条完整接入路径 |
 | P1（2 周） | ES 混合检索 + Redis 会话 + 真实文档接入 + 引用 | 20 条回归用例全过，引用可点开 |
-| P2（2 周） | 护栏 + 转人工 + 工单 + 埋点接入 Langfuse | 敏感问题 100% 拦截 |
+| P2（2 周） | 护栏 + 转人工 + 工单 + 轨迹外送 ELK | 敏感问题 100% 拦截 |
 | P3（持续） | 知识保鲜自动化 + 指标看板 + 与客服路由合入口 | 文档变更 1 小时内生效 |
 
 ---
@@ -334,7 +334,7 @@ yh:rate:{customerId}        限流令牌
 
 ### 13.3 轨迹的数据结构
 
-每轮一条，字段与 Langfuse generation 对齐，换出口不改模型：
+每轮一条，字段按 trace → span → generation 的通用层级设计，外送时不用重写模型：
 
 ```json
 {
@@ -359,12 +359,12 @@ yh:rate:{customerId}        限流令牌
   `rule-miss:model-unknown` / `rule-miss:invalid-json`。混成一个「识别失败」，运维上无法处置。
 - `promptVersion`：改了提示词不改版本号，分数变化就无法归因 —— 这是评测能成立的前提。
 
-### 13.4 到 Langfuse 的距离
+### 13.4 到观测平台的距离
 
-当前 trace 写在日志与内存环形缓冲里。接 Langfuse 需要的只是把 `record()` 的出口从
-日志改成 POST `/api/public/ingestion`（`trace-create` + `generation-create`），
-数据结构已经对齐，属于替换出口而非重新设计。
+当前 trace 写在日志与内存环形缓冲里。外送需要的只是把 `record()` 的出口从日志换成一个
+写入实现：落 ELK / ClickHouse 直接复用现成集群，或按 OpenTelemetry GenAI 语义约定转成
+OTLP 发到 Collector。数据结构已经按 trace → span → generation 对齐，属于替换出口而非重新设计。
 
 先不接的理由：没有 token 消耗的系统上 trace 与成本聚合没有意义，
-而自托管 Langfuse 需要 Postgres + ClickHouse + Redis + MinIO 四件套，成本与收益不匹配。
+而自建一套观测栈（存储 + 查询 + 面板）要额外 2–4 GB 内存和一个人维护，成本与收益不匹配。
 顺序必须是「先接模型 → 再接观测平台」，反过来是给自己装一个没有刻度的仪表。
