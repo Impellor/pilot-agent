@@ -4,6 +4,7 @@ import com.pb.pilot.config.PilotProperties;
 import com.pb.pilot.knowledge.CitationMapper;
 import com.pb.pilot.knowledge.HybridRetriever;
 import com.pb.pilot.knowledge.TermDictionary;
+import com.pb.pilot.llm.IntentNormalizer;
 import com.pb.pilot.model.ApiSpec;
 import com.pb.pilot.model.Citation;
 import com.pb.pilot.model.CustomerProfile;
@@ -19,6 +20,8 @@ import com.pb.pilot.tools.Checklist;
 import com.pb.pilot.tools.CustomerDirectory;
 import com.pb.pilot.tools.MaterialRuleEngine;
 import com.pb.pilot.tools.ProductCatalog;
+import com.pb.pilot.trace.RetrievalHit;
+import com.pb.pilot.trace.TurnTrace;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
@@ -55,6 +58,7 @@ public class SessionGraph {
     private final ProductCatalog productCatalog;
     private final ApiCatalog apiCatalog;
     private final MaterialRuleEngine ruleEngine;
+    private final IntentNormalizer normalizer;
     private final PilotProperties props;
 
     public SessionGraph(TermDictionary terms,
@@ -64,6 +68,7 @@ public class SessionGraph {
                         ProductCatalog productCatalog,
                         ApiCatalog apiCatalog,
                         MaterialRuleEngine ruleEngine,
+                        IntentNormalizer normalizer,
                         PilotProperties props) {
         this.terms = terms;
         this.retriever = retriever;
@@ -72,12 +77,13 @@ public class SessionGraph {
         this.productCatalog = productCatalog;
         this.apiCatalog = apiCatalog;
         this.ruleEngine = ruleEngine;
+        this.normalizer = normalizer;
         this.props = props;
     }
 
-    public ReplyDraft run(SessionState st, String message) {
+    public ReplyDraft run(SessionState st, String message, TurnTrace trace) {
         st.turns++;
-        Ctx ctx = new Ctx(message, terms.canonicalize(message));
+        Ctx ctx = new Ctx(message, terms.canonicalize(message), trace);
 
         if (st.turns > props.session().maxTurns()) {
             ctx.say("这次会话已经超过 " + props.session().maxTurns() + " 轮，为了不耽误您，我转给人工同事接手。");
@@ -117,6 +123,7 @@ public class SessionGraph {
 
     private boolean nodeIdentify(SessionState st, Ctx ctx) {
         CustomerProfile profile = customers.find(st.customerId).orElse(null);
+        ctx.trace.addTool("customer.profile");
         if (profile == null) {
             ctx.say("我没能在客户中心找到这个账号对应的主体信息。为避免基于错误信息作答，这里转给人工同事核实。");
             ctx.transfer = new TransferInfo(RouteTarget.HUMAN, "客户主体信息缺失", "customerId=" + st.customerId);
@@ -142,7 +149,22 @@ public class SessionGraph {
     }
 
     private boolean nodeScene(SessionState st, Ctx ctx) {
+        // 规则优先：命中关键词就是确定结果，此时再问一次模型等于白花钱、白等延迟，
+        // 还把本来确定的结果变成不确定的。模型只在规则未命中时兜底。
         Scene detected = Scene.detect(ctx.canonical);
+        ctx.trace.sceneSource = "rule";
+        if (detected == Scene.UNKNOWN && normalizer.available()) {
+            IntentNormalizer.Normalized n = normalizer.normalize(ctx.raw, st);
+            ctx.trace.addLlmCall(n.call());
+            if (n.usable()) {
+                detected = n.scene();
+                ctx.trace.sceneSource = "llm";
+            } else {
+                // 记录拒绝原因：低置信 / 模型自己也不确定 / 调用失败 / 返回非法 JSON，
+                // 这四种在运维上的处理完全不同，不能混成一个「识别失败」
+                ctx.trace.sceneSource = "rule-miss:" + n.reason();
+            }
+        }
         if (detected == Scene.UNKNOWN) {
             st.sceneLoops++;
             if (st.sceneLoops > props.session().maxSceneLoops()) {
@@ -167,6 +189,7 @@ public class SessionGraph {
 
     private boolean nodeProduct(SessionState st, Ctx ctx) {
         List<ProductSpec> catalog = productCatalog.forScene(st.scene.name());
+        ctx.trace.addTool("product.catalog");
         List<ProductSpec> missing = catalog.stream().filter(p -> !st.products.contains(p.code())).toList();
 
         if (!missing.isEmpty()) {
@@ -185,6 +208,7 @@ public class SessionGraph {
 
     private boolean nodeChecklist(SessionState st, Ctx ctx) {
         Set<String> owned = new LinkedHashSet<>(st.products);
+        ctx.trace.addTool("material.rules");
         Set<String> catalogCodes = productCatalog.forScene(st.scene.name()).stream()
                 .map(ProductSpec::code).collect(Collectors.toCollection(LinkedHashSet::new));
         owned.retainAll(catalogCodes);
@@ -192,6 +216,18 @@ public class SessionGraph {
 
         BigDecimal amount = parseAmount(ctx.canonical);
         String currency = detectCurrency(ctx.canonical);
+        // 规则解析不出金额时，用归一那一步模型带回的数值兜底。
+        // 仍然不放宽标准：模型只允许填客户明确说过的金额，没说就是 null（见 IntentNormalizer 提示词）。
+        if (amount == null) {
+            amount = amountFromSlots(st);
+        }
+        // 客户一个币种都没提时，detectCurrency 会默认 USD；如果模型给出了更明确的币种，以模型为准
+        if (!mentionsCurrency(ctx.canonical)) {
+            String llmCurrency = st.slots.get("llm.currency");
+            if (llmCurrency != null && !llmCurrency.isBlank()) {
+                currency = llmCurrency;
+            }
+        }
         BigDecimal quota = quotaOf(st, currency);
 
         Set<String> missingNames = productGap
@@ -228,6 +264,7 @@ public class SessionGraph {
 
     private boolean nodeIntegration(SessionState st, Ctx ctx) {
         List<ApiSpec> available = apiCatalog.forScene(st.scene.name(), st.products);
+        ctx.trace.addTool("api.catalog");
         List<ApiSpec> businessApis = available.stream()
                 .filter(a -> a.product() != null && !a.product().isBlank())
                 .toList();
@@ -301,7 +338,13 @@ public class SessionGraph {
         List<HybridRetriever.Scored> hits = retriever.search(terms.canonicalize(query), products, scenes, topK);
         boolean any = false;
         for (HybridRetriever.Scored hit : hits) {
-            if (hit.score() >= props.retrieval().threshold()) {
+            boolean accepted = hit.score() >= props.retrieval().threshold();
+            // 召回但被阈值挡下的也要记：只记 citations 只能知道用了哪几篇，
+            // 不知道有多少篇明明召回了却没被采用 —— 后者才是「引用准确率」的分母
+            ctx.trace.addRetrieval(new RetrievalHit(query,
+                    hit.chunk().docId(), hit.chunk().section(),
+                    round(hit.score()), round(hit.bm25Score()), round(hit.vectorScore()), accepted));
+            if (accepted) {
                 any = true;
                 addCitation(ctx, citationMapper.toCitation(hit));
             } else if (ctx.candidates.size() < 3) {
@@ -336,6 +379,30 @@ public class SessionGraph {
         return productCatalog.forScene(scene.name()).stream()
                 .map(ProductSpec::code)
                 .collect(Collectors.toCollection(LinkedHashSet::new));
+    }
+
+    /** 模型归一那一步带回的金额；不存在或格式非法都返回 null，不抛异常 */
+    private static BigDecimal amountFromSlots(SessionState st) {
+        String raw = st.slots.get("llm.amount");
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            BigDecimal v = new BigDecimal(raw);
+            return v.signum() > 0 ? v : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static boolean mentionsCurrency(String text) {
+        String m = text == null ? "" : text.toLowerCase(Locale.ROOT);
+        return m.contains("美元") || m.contains("美金") || m.contains("usd")
+                || m.contains("欧元") || m.contains("eur")
+                || m.contains("人民币") || m.contains("cny")
+                || m.contains("港币") || m.contains("hkd")
+                || m.contains("英镑") || m.contains("gbp")
+                || m.contains("日元") || m.contains("jpy");
     }
 
     private static BigDecimal quotaOf(SessionState st, String currency) {
@@ -400,11 +467,16 @@ public class SessionGraph {
                 + "；客户描述=" + (message == null ? "" : message);
     }
 
+    private static double round(double v) {
+        return Math.round(v * 1000) / 1000.0;
+    }
+
     // ---------------------------------------------------------------- 上下文
 
     private static final class Ctx {
         final String raw;
         final String canonical;
+        final TurnTrace trace;
         final StringBuilder text = new StringBuilder();
         final List<Citation> citations = new ArrayList<>();
         final List<MaterialItem> checklist = new ArrayList<>();
@@ -414,9 +486,13 @@ public class SessionGraph {
         boolean criticalMiss;
         boolean rewound;
 
-        Ctx(String raw, String canonical) {
+        Ctx(String raw, String canonical, TurnTrace trace) {
             this.raw = raw == null ? "" : raw;
             this.canonical = canonical == null ? "" : canonical;
+            this.trace = trace == null ? new TurnTrace("-", null, 0, this.raw) : trace;
+            if (this.trace.canonical == null) {
+                this.trace.canonical = this.canonical;
+            }
         }
 
         void say(String sentence) {
