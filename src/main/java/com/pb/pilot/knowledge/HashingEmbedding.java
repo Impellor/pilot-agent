@@ -39,15 +39,12 @@ public class HashingEmbedding implements EmbeddingProvider {
             double weight = Math.max(idf.applyAsDouble(token), 0.05) * (1.0 + Math.log(e.getValue()));
             vec[bucket(token)] += weight;
         }
-        return l2(vec);
+        return VectorMath.l2(vec);
     }
 
-    public static double cosine(double[] a, double[] b) {
-        double dot = 0.0;
-        for (int i = 0; i < a.length; i++) {
-            dot += a[i] * b[i];
-        }
-        return Math.max(dot, 0.0);
+    @Override
+    public String kind() {
+        return "hash";
     }
 
     private int bucket(String token) {
@@ -57,21 +54,6 @@ public class HashingEmbedding implements EmbeddingProvider {
             h *= 0x01000193;
         }
         return Math.floorMod(h, dim);
-    }
-
-    private static double[] l2(double[] vec) {
-        double norm = 0.0;
-        for (double v : vec) {
-            norm += v * v;
-        }
-        norm = Math.sqrt(norm);
-        if (norm < 1e-9) {
-            return vec;
-        }
-        for (int i = 0; i < vec.length; i++) {
-            vec[i] /= norm;
-        }
-        return vec;
     }
 
     static List<String> tokens(String text) {

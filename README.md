@@ -74,6 +74,33 @@
 
 引用格式 `docId#section`，回答必须带出处。没有引用支撑的结论不进最终回答 —— 这是防幻觉的主要手段。
 
+### 向量通道的两种模式
+
+| 模式 | 实现 | 用途 | 语义能力 |
+|---|---|---|---|
+| `hash`（默认） | `HashingEmbedding`：token 哈希到 256 维、idf 加权后归一 | 零依赖跑通全链路，验融合与阈值 | 无。「打钱」和「汇款」不会被拉近 |
+| `ollama` | `OllamaEmbeddingProvider`：`POST /api/embed`，bge-m3 1024 维 | 真实语义召回 | 有。`给老外打钱 ↔ 境外付款` 余弦 0.724，`↔ 申报要素` 仅 0.355 |
+
+同一套 20 条回归在两种模式下的实测差异：
+
+| 指标 | hash | ollama（bge-m3） |
+|---|---|---|
+| 通过率 | 20/20 | 20/20 |
+| 平均检索最高分 | 0.617 | **0.798** |
+| 平均每轮耗时 | 0.83ms | 37.2ms（含一次查询向量化，命中缓存后更低） |
+
+分数整体上移，是因为真实余弦的分布比哈希余弦更稠密。这意味着阈值 0.26 的**实际严格程度变了**：20 条回归仍全过，但「检索分低于阈值就转人工」这条护栏现在更难触发。这是换 embedding 时最容易漏的一步 —— 阈值必须随分数分布重新标定，不能跟着实现一起原样搬过去。当前状态是「通过率已验、阈值待标定」，没做就是没做。
+
+两条硬约束写在实现里，不是注释：
+
+1. **调用失败降级到 hash**，不阻断对话。`/api/embedding/status` 的 `degraded` / `lastError` 会写明，避免把降级当能力。
+2. **维度不符直接启动失败**。模型返回 1024 而配置写 768 时抛 `DimMismatch`，宁可起不来也不静默截断 —— 静默截断就是「服务正常、答案全错」。
+
+```bash
+PILOT_EMBED_MODE=ollama PILOT_EMBED_BASE_URL=http://127.0.0.1:11434 \
+PILOT_EMBED_MODEL=bge-m3 java -jar target/pilot-0.1.0.jar
+```
+
 ## 模型用在哪、不用在哪
 
 这是本项目的关键取舍：**模型只做「理解人话」，不做「决定下一步」**。
@@ -149,8 +176,8 @@ java -jar target/pilot-0.1.0.jar
 |---|---|---|
 | 会话检查点 | `InMemoryCheckpointStore` | `RedisCheckpointStore`（`pilot.session.store=redis`） |
 | 会话互斥 | `LocalSessionMutex`（JVM 内锁） | Redis `SET NX PX`（多实例必须换） |
-| 文档检索 | 内存 BM25 + hashing 向量 | Elasticsearch kNN（mapping 见 `src/main/resources/es/`） |
-| 向量化 | `HashingEmbedding`（降级） | 真实 embedding 模型（实现 `EmbeddingProvider`） |
+| 文档检索 | 内存 BM25 + 向量检索 | Elasticsearch kNN（mapping 见 `src/main/resources/es/`） |
+| 向量化 | `HashingEmbedding`（零依赖）/ `OllamaEmbeddingProvider`（bge-m3） | 公司统一模型网关 |
 | 客户/产品/接口 | 本地 JSON | 内部客户中心 / 产品中心 / 网关 |
 
 开 Redis 会话：

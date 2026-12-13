@@ -91,8 +91,15 @@ public class PilotController {
         body.put("store", store.kind());
         body.put("tickets", tickets.size());
         body.put("llm", llm.kind());
+        body.put("embedding", retriever.embeddingKind());
         body.put("traces", traceRecorder.size());
         return body;
+    }
+
+    /** 向量通道状态：现在是真模型在算，还是已经降级到哈希 */
+    @GetMapping("/embedding/status")
+    public Map<String, Object> embeddingStatus() {
+        return retriever.embeddingStatus();
     }
 
     /** 当前模型接入方式。disabled 时说明「这次是规则答的」，避免把降级当成能力 */

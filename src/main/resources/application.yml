@@ -25,7 +25,17 @@ pilot:
     threshold: 0.26
     bm25-weight: 0.4
     vector-weight: 0.6
+    # 哈希实现的维度，与下面的 embedding.dim 无关
     embedding-dim: 256
+
+  # 向量通道。hash：零依赖、无语义泛化，只验流程；ollama：真实模型，走 /api/embed
+  embedding:
+    mode: ${PILOT_EMBED_MODE:hash}
+    base-url: ${PILOT_EMBED_BASE_URL:http://127.0.0.1:11434}
+    model: ${PILOT_EMBED_MODEL:bge-m3}
+    # 必须与模型输出一致：换模型不改这里，旧索引向量与新查询向量不在同一空间，检索会整体错位
+    dim: ${PILOT_EMBED_DIM:1024}
+    timeout: 10s
 
   # 模型只参与「口语 → 标准场景」的理解，不参与分支决策。
   # disabled：纯规则，零依赖；fixture：用预置桩验证调用与降级链路；openai：真实模型

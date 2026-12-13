@@ -9,7 +9,8 @@ import java.time.Duration;
  * 硬编码在代码里就无法用「跑一遍评测集」来验证调整是否有效。
  */
 @ConfigurationProperties(prefix = "pilot")
-public record PilotProperties(Session session, Retrieval retrieval, Llm llm, Trace trace, String disclaimer) {
+public record PilotProperties(Session session, Retrieval retrieval, Embedding embedding,
+                              Llm llm, Trace trace, String disclaimer) {
 
     public record Session(
             String store,
@@ -31,6 +32,23 @@ public record PilotProperties(Session session, Retrieval retrieval, Llm llm, Tra
             double vectorWeight,
             int embeddingDim
     ) {
+    }
+
+    /**
+     * 向量通道。<b>dim 必须与模型输出一致</b>：换了模型不改这里，
+     * 索引里的旧向量与查询向量不在同一空间，检索会整体错乱且不报错。
+     * 这也是为什么接口里要能读出「当前是谁在算」。
+     */
+    public record Embedding(
+            String mode,
+            String baseUrl,
+            String model,
+            int dim,
+            Duration timeout
+    ) {
+        public boolean remote() {
+            return "ollama".equalsIgnoreCase(mode);
+        }
     }
 
     /**

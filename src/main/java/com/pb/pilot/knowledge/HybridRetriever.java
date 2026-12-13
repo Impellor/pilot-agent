@@ -4,7 +4,9 @@ import com.pb.pilot.config.PilotProperties;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -32,10 +34,30 @@ public class HybridRetriever {
     public HybridRetriever(DocStore store, PilotProperties props) {
         this.chunks = store.all();
         this.bm25 = new Bm25Index(chunks);
-        this.embedding = new HashingEmbedding(props.retrieval().embeddingDim(), bm25::idf);
-        this.vectors = chunks.stream().map(c -> embedding.embed(c.indexText())).toList();
+        EmbeddingProvider hash = new HashingEmbedding(props.retrieval().embeddingDim(), bm25::idf);
+        this.embedding = props.embedding() != null && props.embedding().remote()
+                ? new OllamaEmbeddingProvider(props.embedding(), hash)
+                : hash;
+        this.vectors = embedding.embedAll(chunks.stream().map(DocChunk::indexText).toList());
         this.bm25Weight = props.retrieval().bm25Weight();
         this.vectorWeight = props.retrieval().vectorWeight();
+    }
+
+    /** 向量通道当前是谁在算、有没有在降级 —— 与模型一样，不能把降级当能力 */
+    public Map<String, Object> embeddingStatus() {
+        if (embedding instanceof OllamaEmbeddingProvider remote) {
+            return remote.status();
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("kind", embedding.kind());
+        body.put("dim", embedding.dim());
+        body.put("degraded", false);
+        body.put("note", "哈希向量：只验流程与融合逻辑，不具备语义泛化能力");
+        return body;
+    }
+
+    public String embeddingKind() {
+        return embedding.kind();
     }
 
     public record Scored(DocChunk chunk, double score, double bm25Score, double vectorScore) {
@@ -55,7 +77,7 @@ public class HybridRetriever {
                 continue;
             }
             double bm25Raw = bm25.score(i, tokens);
-            double vectorScore = HashingEmbedding.cosine(vectors.get(i), qVec);
+            double vectorScore = VectorMath.cosine(vectors.get(i), qVec);
             if (bm25Raw <= 0 && vectorScore < VECTOR_FLOOR) {
                 continue;
             }
