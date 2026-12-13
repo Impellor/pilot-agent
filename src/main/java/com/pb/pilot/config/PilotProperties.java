@@ -51,6 +51,23 @@ public record PilotProperties(Session session, Retrieval retrieval, Llm llm, Tra
     ) {
     }
 
-    public record Trace(int recentLimit) {
+    public record Trace(int recentLimit, Langfuse langfuse) {
+    }
+
+    /**
+     * 轨迹外送配置。enabled=false 或密钥缺失时自动降级为空实现，
+     * 与模型「无 key 自动降级」同一原则：本地开发不该被外部账号挡住。
+     * authUser 只在自建网关用「project id 当用户名」时覆盖，默认用 public-key。
+     */
+    public record Langfuse(
+            boolean enabled,
+            String host,
+            String publicKey,
+            String secretKey,
+            String authUser,
+            int batchSize,
+            Duration flushInterval,
+            Duration timeout
+    ) {
     }
 }

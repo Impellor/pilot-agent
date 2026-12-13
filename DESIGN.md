@@ -257,7 +257,11 @@ yh:rate:{customerId}        限流令牌
 | POST | `/api/session/{id}/reset` | 重置会话 |
 | GET | `/api/terms` | 术语表（运营维护用） |
 | POST | `/api/eval/regression` | 跑内置回归用例，返回通过率 |
-| GET | `/api/health` | 健康检查 |
+| GET | `/api/health` | 健康检查（含 llm / langfuse 当前实现） |
+| GET | `/api/trace/{sessionId}` | 会话逐轮轨迹 |
+| GET | `/api/trace/summary` | 汇总指标：轮次、走模型轮数、转人工、平均分、平均耗时 |
+| GET | `/api/langfuse/status` | 外送状态：开关、接受/发送/丢弃、失败批次数、最后错误 |
+| POST | `/api/langfuse/flush` | 立即外送缓冲（接入验证与排障） |
 
 ---
 
@@ -359,12 +363,37 @@ yh:rate:{customerId}        限流令牌
   `rule-miss:model-unknown` / `rule-miss:invalid-json`。混成一个「识别失败」，运维上无法处置。
 - `promptVersion`：改了提示词不改版本号，分数变化就无法归因 —— 这是评测能成立的前提。
 
-### 13.4 到 Langfuse 的距离
+### 13.4 轨迹外送：Langfuse
 
-当前 trace 写在日志与内存环形缓冲里。接 Langfuse 需要的只是把 `record()` 的出口从
-日志改成 POST `/api/public/ingestion`（`trace-create` + `generation-create`），
-数据结构已经对齐，属于替换出口而非重新设计。
+三条出口，同一份数据：单行 JSON 日志（grep / 重放）、内存环形缓冲（本地接口即时看）、
+Langfuse ingestion（跨实例聚合、按客户/场景切片、按 promptVersion 对比成本与延迟）。
 
-先不接的理由：没有 token 消耗的系统上 trace 与成本聚合没有意义，
-而自托管 Langfuse 需要 Postgres + ClickHouse + Redis + MinIO 四件套，成本与收益不匹配。
-顺序必须是「先接模型 → 再接观测平台」，反过来是给自己装一个没有刻度的仪表。
+映射关系：
+
+| Langfuse 实体 | 本系统 | 关键字段 |
+|---|---|---|
+| trace | 一轮对话 | `sessionId`=会话号、`userId`=客户号、input/output、tags=`scene:*`/`route:*`、metadata=阶段/分流/护栏 |
+| span `retrieval` | 一次检索 | output=全部命中（含 `accepted=false`）、start/end 由 `elapsedMs` 反推 |
+| span `tools` | 工具调用 | output=工具名列表 |
+| span `guardrail` | 护栏拦截 | input=命中规则、output=分流结果 |
+| generation | 一次模型调用 | model、`usageDetails{input,output,total}`、metadata.promptVersion、level=WARNING（失败时） |
+
+四个工程决定：
+
+1. **不阻塞业务**。`accept` 只入缓冲（容量 1024），满了丢弃并计数。观测链路不能反过来拖慢对话。
+2. **缓冲必须对 flush 可见**。用「锁 + 双端队列」而不是 `BlockingQueue`：元素在被后台线程取走前一直留在队列里，
+   `flush()` 可以直接接管；后台线程取走的瞬间在锁内给 `inFlight+1`，flush 因此不会提前返回
+   （最初用 BlockingQueue 时实测 flush 返回 `sent=0`，看起来像推送失败）。
+3. **不重试**。429/5xx 记录并丢弃。业务已答完，重试会积压内存；补数据从单行日志重放。
+4. **每次模型调用都记 generation，包括被拒的**。低置信、校验不通过的调用也推一条 `level=WARNING`，
+   否则「为什么这轮退回了追问」在 Langfuse 里查不到。
+5. **事件 id 幂等**。`UUID.nameUUIDFromBytes(sessionId|turn|type|idx)`：重发同一轮 id 不变，
+   服务端按 (id, type) 去重。
+
+降级：`enabled=false` 或缺 host/public-key/secret-key → `noop`，`/api/langfuse/status` 写明原因。
+本地开发不依赖外部账号，与模型降级同一原则。
+
+已用本地 mock 端点（`scripts/mock_langfuse.py`）验证：Basic Auth 头、批次信封、事件字段、207 部分成功的
+`errors` 解析、500 时丢弃且对话不受影响（对话 40ms 返回，`dropped=1`）。
+**未对真实 Langfuse 实例验证**：没有账号，服务端 schema 的逐字兼容性（新版对 `usageDetails` 的校验）
+需要拿到 key 后再跑一次。

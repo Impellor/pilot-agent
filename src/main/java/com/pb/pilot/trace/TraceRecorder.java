@@ -15,11 +15,12 @@ import java.util.stream.Collectors;
 /**
  * 轨迹记录器：一行 JSON 落到日志，同时留一份在内存环形缓冲里供接口查询。
  *
- * <p>为什么是「日志 + 内存」而不是直接上 Langfuse：当前系统没有外部依赖，
- * 引一个 Postgres + ClickHouse + Redis + MinIO 的四件套只为看 trace 不划算。
- * 这里先保证 trace 的<b>结构</b>是对的（session → turn → retrieval / llm / tools），
- * 等真正接了模型、有了 token 与成本需要聚合，再把出口换成 Langfuse 的 ingestion API。
- * 数据结构已经按它的 generation 字段对齐，换出口不用改模型。
+ * <p>为什么是「日志 + 内存 + 外送」三条出口：
+ * 日志给 grep / 导入 ELK；内存环形缓冲给本地接口即时查看（不依赖外部服务）；
+ * Langfuse 出口给跨实例聚合、按客户/场景切片、按 promptVersion 对比成本与延迟。
+ * 三者用的是同一份 TurnTrace，不是为了三个出口各写一套采集。
+ *
+ * <p>外送失败不影响记录：sink 内部丢弃并计数，本地的日志与内存副本照旧。
  *
  * <p>日志用单行 JSON：grep 一条会话、awk 统计通过率、导入 ELK 都能直接吃。
  */
@@ -31,11 +32,13 @@ public class TraceRecorder {
     private final ObjectMapper mapper;
     private final int capacity;
     private final Deque<TurnTrace> ring;
+    private final TraceSink sink;
 
-    public TraceRecorder(ObjectMapper mapper, PilotProperties props) {
+    public TraceRecorder(ObjectMapper mapper, PilotProperties props, TraceSink sink) {
         this.mapper = mapper;
         this.capacity = Math.max(10, props.trace().recentLimit());
         this.ring = new ArrayDeque<>(capacity);
+        this.sink = sink;
     }
 
     public void record(TurnTrace trace) {
@@ -53,6 +56,16 @@ public class TraceRecorder {
                 ring.removeLast();
             }
         }
+        // 外送是最后一步且不阻塞：sink 自己入队，观测链路出问题不能影响这一轮已经给出的回答
+        try {
+            sink.accept(trace);
+        } catch (Exception e) {
+            log.warn("trace 外送失败: {}", e.getMessage());
+        }
+    }
+
+    public TraceSink sink() {
+        return sink;
     }
 
     public List<TurnTrace> recent(int limit) {
