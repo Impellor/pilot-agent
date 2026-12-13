@@ -130,36 +130,7 @@ sessionId → turn → {
 1. **`retrievals` 记录 `accepted=false` 的命中**。只记 citations 只能知道用了哪几篇，不知道有多少篇明明召回却被阈值挡下 —— 后者才是「引用准确率」的分母。
 2. **`sceneSource` 区分四种失败**：`rule-miss:low-confidence` / `rule-miss:call-failed` / `rule-miss:model-unknown` / `llm`。这四种在运维上的处理完全不同，混成一个「识别失败」就白记了。
 
-字段刻意与 Langfuse 的 generation 对齐（model / promptVersion / usage / latency），因为第三条出口就是它。
-
-### 第三条出口：推 Langfuse
-
-同一份 trace 除了写日志、留内存，还会以 `trace → span → generation` 的层级推到 Langfuse ingestion API：
-
-| trace | 一条对话 = 一个 trace，`sessionId` 用会话号、`userId` 用客户号 |
-|---|---|
-| span `retrieval` | 每次检索的全部命中，含 `accepted=false` 的（引用准确率的分母） |
-| span `tools` | 这一轮调了哪些工具 |
-| span `guardrail` | 命中护栏时记录拦截点与分流结果 |
-| generation | 每次模型调用：model、`usageDetails`（input/output/total）、`promptVersion`、latency |
-
-四个决定：
-
-1. **写入不阻塞对话**。`accept` 只入缓冲，满了丢弃并计数，绝不 back-pressure 到请求线程。
-2. **后台批量 + 不重试**。攒够 20 条或 150ms 窗口结束就发；429/5xx 只记录并丢弃。轨迹是观测数据，业务已经答完，为它排队重试只会把内存堆满 —— 要补数据应该从单行 JSON 日志重放。
-3. **事件 id 幂等**。用「会话+轮次+类型+序号」派生的名字型 UUID，同一轮重发 id 不变，服务端按 (id, type) 去重。
-4. **`207` 也要看 errors**。Langfuse 部分成功时返回 207，不读 `errors` 就会出现「接口 2xx 但数据少了」。
-
-```bash
-LANGFUSE_ENABLED=true \
-LANGFUSE_HOST=https://cloud.langfuse.com \
-LANGFUSE_PUBLIC_KEY=pk-lf-xxx \
-LANGFUSE_SECRET_KEY=sk-lf-xxx \
-java -jar target/pilot-0.1.0.jar
-```
-
-没配 host/key 时自动降级为 `noop`，本地起服务不需要账号；降级原因在 `/api/langfuse/status` 里写明，
-不会把「没打开」误当成「没有数据」。
+字段刻意与 Langfuse 的 generation 对齐（model / promptVersion / usage / latency），接真模型之后换出口只需改成推 ingestion API，不用改数据结构。
 
 ---
 
@@ -197,10 +168,8 @@ java -jar target/pilot-0.1.0.jar --pilot.session.store=redis --spring.data.redis
 | POST | `/api/session/{id}/reset` | 重置会话 |
 | GET | `/api/terms` | 术语表（运营维护用） |
 | POST | `/api/eval/regression` | 跑内置 20 条回归用例，返回通过率 |
-| GET | `/api/health` | 健康检查（含 `llm`、`langfuse` 当前实现与 `traces` 条数） |
+| GET | `/api/health` | 健康检查（含 `llm` 当前实现与 `traces` 条数） |
 | GET | `/api/llm/status` | 模型接入方式与降级原因 |
-| GET | `/api/langfuse/status` | 轨迹外送：开关、已接受/已发送/已丢弃、失败批次数、最后一次错误 |
-| POST | `/api/langfuse/flush` | 立即推送缓冲中的轨迹（验证接入、排障用） |
 | GET | `/api/trace/{sessionId}` | 该会话逐轮轨迹 |
 | GET | `/api/trace/recent?limit=20` | 最近若干轮轨迹 |
 | GET | `/api/trace/summary?limit=200` | 汇总：轮次、走模型轮数、转人工数、平均检索分、平均耗时 |
@@ -233,7 +202,7 @@ src/main/java/com/pb/pilot/
   model/      领域模型
   knowledge/  术语归一 · BM25 · 向量 · 混合检索 · 引用映射
   llm/        模型客户端（disabled / fixture / openai，均支持降级）· 场景归一
-  trace/      逐轮轨迹（单行 JSON 日志 + 内存环形缓冲 + Langfuse 外送 + 汇总）
+  trace/      逐轮轨迹记录（单行 JSON 日志 + 内存环形缓冲 + 汇总）
   graph/      状态机 · 检查点（内存/Redis）· 会话互斥
   tools/      客户画像 · 产品目录 · 接口清单 · 材料规则 · 工单
   route/      生命周期路由
@@ -254,7 +223,4 @@ src/main/resources/
   真实模型未经联调验证（本机无 key），`fixture` 模式验证的是调用、解析、校验与降级链路，不是模型效果
 - 未接真实 ES：内存实现等价于单机倒排，语料上万条后需要切换
 - `LocalSessionMutex` 只在单实例下成立，多实例必须换 Redis 锁
-- trace 存内存环形缓冲 + 日志 + Langfuse 外送；**未对真实 Langfuse 实例验证**（本机无账号），
-  推送链路是用 `scripts/mock_langfuse.py` 起的本地端点验证的：请求头、批次结构、事件字段、207 解析、失败丢弃都验过，
-  但服务端 schema 是否逐字兼容（尤其新版 v3 对 `usageDetails` / `promptVersion` 的校验）需要拿真实 key 再跑一次
-- 轨迹不重试、不落本地磁盘队列：Langfuse 挂了这段时间的 trace 只能从 `pilot.trace` 日志重放
+- trace 只存内存环形缓冲 + 日志，没有做持久化与按维度聚合；接 Langfuse 或 ClickHouse 是按设计预留的下一步

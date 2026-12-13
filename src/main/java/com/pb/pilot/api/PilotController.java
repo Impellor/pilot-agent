@@ -12,7 +12,6 @@ import com.pb.pilot.model.SessionState;
 import com.pb.pilot.service.ChatService;
 import com.pb.pilot.tools.TicketService;
 import com.pb.pilot.trace.TraceRecorder;
-import com.pb.pilot.trace.TraceSink;
 import com.pb.pilot.trace.TurnTrace;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -93,24 +92,7 @@ public class PilotController {
         body.put("tickets", tickets.size());
         body.put("llm", llm.kind());
         body.put("traces", traceRecorder.size());
-        body.put("langfuse", traceRecorder.sink().kind());
         return body;
-    }
-
-    /** 轨迹外送状态：开没开、推了多少、丢了多少、最后一次错在哪 */
-    @GetMapping("/langfuse/status")
-    public TraceSink.Status langfuseStatus() {
-        return traceRecorder.sink().status();
-    }
-
-    /**
-     * 手动把缓冲区推给 Langfuse：验证接入时不用等后台线程，
-     * 也让「推完再看」这种排障路径可行。
-     */
-    @PostMapping("/langfuse/flush")
-    public TraceSink.Status langfuseFlush() {
-        traceRecorder.sink().flush();
-        return traceRecorder.sink().status();
     }
 
     /** 当前模型接入方式。disabled 时说明「这次是规则答的」，避免把降级当成能力 */

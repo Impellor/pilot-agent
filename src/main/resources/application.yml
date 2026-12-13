@@ -45,19 +45,6 @@ pilot:
   trace:
     # 内存里保留最近多少轮轨迹；同时每轮都会以单行 JSON 写日志
     recent-limit: 300
-    # 第三条出口：推 Langfuse。enabled=false 或 key 缺失时自动降级为空实现，
-    # 本地没有账号也能跑，状态在 /api/langfuse/status 可见，不会被误读成「没有数据」
-    langfuse:
-      enabled: ${LANGFUSE_ENABLED:false}
-      host: ${LANGFUSE_HOST:}
-      public-key: ${LANGFUSE_PUBLIC_KEY:}
-      secret-key: ${LANGFUSE_SECRET_KEY:}
-      # 自建网关用 project id 当 Basic Auth 用户名时才需要覆盖，默认用 public-key
-      auth-user: ${LANGFUSE_AUTH_USER:}
-      batch-size: 20
-      # 空闲时最长多久醒一次；有数据时约 200ms 内就会发出，不会等攒满
-      flush-interval: 5s
-      timeout: 10s
 
   # 风控要求，不是客套：跨境客户极易把助手说法当成承诺
   disclaimer: "以上内容仅供接入参考，具体以合同与正式对外文档为准。"
