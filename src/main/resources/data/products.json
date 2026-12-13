@@ -1,0 +1,26 @@
+[
+  {
+    "code": "TRADE_MATERIAL",
+    "name": "贸易材料管理",
+    "scene": "GOODS_TRADE",
+    "condition": "已完成企业认证（KYB），且开通货物贸易额度"
+  },
+  {
+    "code": "SERVICE_PAY",
+    "name": "服务贸易付款",
+    "scene": "SERVICE_TRADE",
+    "condition": "已完成企业认证（KYB），提供服务合同与发票"
+  },
+  {
+    "code": "FX_SETTLE",
+    "name": "结售汇",
+    "scene": "GOODS_TRADE",
+    "condition": "已开通贸易材料管理，且交易背景材料已通过审核"
+  },
+  {
+    "code": "CAPITAL_PAY",
+    "name": "资本项下付款",
+    "scene": "CAPITAL",
+    "condition": "提供 ODI/FDI 备案或外债登记文件，并经合规预审"
+  }
+]

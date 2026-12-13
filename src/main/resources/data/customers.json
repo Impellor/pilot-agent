@@ -1,0 +1,29 @@
+[
+  {
+    "customerId": "C001",
+    "name": "宁波海远进出口有限公司",
+    "kybStatus": "PASSED",
+    "products": ["TRADE_MATERIAL", "FX_SETTLE"],
+    "quota": { "USD": 800000.00, "EUR": 120000.00 },
+    "settlement": "T/T",
+    "region": "CN-ZJ"
+  },
+  {
+    "customerId": "C002",
+    "name": "上海云栖信息技术有限公司",
+    "kybStatus": "PASSED",
+    "products": ["SERVICE_PAY"],
+    "quota": { "USD": 15000.00 },
+    "settlement": "T/T",
+    "region": "CN-SH"
+  },
+  {
+    "customerId": "C003",
+    "name": "深圳新启贸易有限公司",
+    "kybStatus": "PENDING",
+    "products": [],
+    "quota": {},
+    "settlement": "T/T",
+    "region": "CN-GD"
+  }
+]

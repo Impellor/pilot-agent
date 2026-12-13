@@ -1,0 +1,55 @@
+[
+  {
+    "apiId": "API-001",
+    "name": "提交贸易材料",
+    "method": "POST",
+    "path": "/v1/trade/material/submit",
+    "product": "TRADE_MATERIAL",
+    "scene": "GOODS_TRADE",
+    "params": [
+      "tradeType 贸易方式（GOODS_TRADE）",
+      "contractNo 合同号",
+      "amount 金额与币种（ISO 4217）",
+      "payerAccount 付方账号",
+      "payeeName 收款人名称（须与合同一致）",
+      "files 材料文件列表（PDF/JPG，单个 ≤ 10MB）"
+    ],
+    "errorCodes": ["4001 缺少必填要素", "4002 金额与合同不一致", "4003 收款人名称与合同不匹配", "4009 材料格式不支持"]
+  },
+  {
+    "apiId": "API-002",
+    "name": "服务贸易付款申请",
+    "method": "POST",
+    "path": "/v1/service/payment/apply",
+    "product": "SERVICE_PAY",
+    "scene": "SERVICE_TRADE",
+    "params": [
+      "serviceType 服务类型（TECH/CLOUD/CONSULTING/ADVERTISING）",
+      "contractNo 服务合同号",
+      "invoiceNo 发票号",
+      "amount 金额与币种",
+      "periodStart / periodEnd 服务期间"
+    ],
+    "errorCodes": ["4001 缺少必填要素", "4010 服务期间与合同不符", "4011 发票金额超过合同金额"]
+  },
+  {
+    "apiId": "API-003",
+    "name": "额度查询",
+    "method": "GET",
+    "path": "/v1/quota/query",
+    "product": "",
+    "scene": "",
+    "params": ["currency 币种", "productCode 产品编码（可选）"],
+    "errorCodes": ["4012 币种未开通", "4013 产品未开通不返回额度"]
+  },
+  {
+    "apiId": "API-004",
+    "name": "材料状态查询",
+    "method": "GET",
+    "path": "/v1/trade/material/status",
+    "product": "TRADE_MATERIAL",
+    "scene": "GOODS_TRADE",
+    "params": ["requestId 提交时返回的受理号"],
+    "errorCodes": ["4020 受理号不存在", "4021 受理号与当前客户不匹配"]
+  }
+]
