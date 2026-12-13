@@ -9,7 +9,7 @@ import java.time.Duration;
  * 硬编码在代码里就无法用「跑一遍评测集」来验证调整是否有效。
  */
 @ConfigurationProperties(prefix = "pilot")
-public record PilotProperties(Session session, Retrieval retrieval, String disclaimer) {
+public record PilotProperties(Session session, Retrieval retrieval, Llm llm, Trace trace, String disclaimer) {
 
     public record Session(
             String store,
@@ -31,5 +31,26 @@ public record PilotProperties(Session session, Retrieval retrieval, String discl
             double vectorWeight,
             int embeddingDim
     ) {
+    }
+
+    /**
+     * 模型只做「理解人话」，不做业务判断。三个开关都放在配置里：
+     * mode 控制用哪种实现，minConfidence 是不接受低置信判断的下限，
+     * promptVersion 会随每次调用写进 trace —— 没有它，改了提示词之后的分数变化无法归因。
+     */
+    public record Llm(
+            String mode,
+            String baseUrl,
+            String apiKey,
+            String model,
+            double temperature,
+            Duration timeout,
+            boolean jsonMode,
+            String promptVersion,
+            double minConfidence
+    ) {
+    }
+
+    public record Trace(int recentLimit) {
     }
 }

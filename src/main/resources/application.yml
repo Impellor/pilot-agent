@@ -27,6 +27,25 @@ pilot:
     vector-weight: 0.6
     embedding-dim: 256
 
+  # 模型只参与「口语 → 标准场景」的理解，不参与分支决策。
+  # disabled：纯规则，零依赖；fixture：用预置桩验证调用与降级链路；openai：真实模型
+  llm:
+    mode: ${PILOT_LLM_MODE:disabled}
+    base-url: ${PILOT_LLM_BASE_URL:https://api.openai.com/v1}
+    api-key: ${PILOT_LLM_API_KEY:}
+    model: ${PILOT_LLM_MODEL:gpt-4o-mini}
+    temperature: 0
+    timeout: 8s
+    json-mode: true
+    # 改了提示词必须同时改这里，否则 trace 里的版本与真实提示词不一致，分数变化无法归因
+    prompt-version: intent-v1
+    # 低于该置信度不接受模型的判断，回到「追问一句」，宁可多问不可猜错
+    min-confidence: 0.6
+
+  trace:
+    # 内存里保留最近多少轮轨迹；同时每轮都会以单行 JSON 写日志
+    recent-limit: 300
+
   # 风控要求，不是客套：跨境客户极易把助手说法当成承诺
   disclaimer: "以上内容仅供接入参考，具体以合同与正式对外文档为准。"
 

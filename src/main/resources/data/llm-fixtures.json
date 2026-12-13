@@ -1,0 +1,52 @@
+{
+  "_comment": "固定桩：验证「调用 → 解析 → 校验 → 降级」链路用的预置回答，不做任何语义判断。规则已能命中的说法不放在这里，避免掩盖规则层的覆盖情况。",
+  "fixtures": [
+    {
+      "contains": ["结汇"],
+      "response": {
+        "scene": "GOODS_TRADE",
+        "amount": null,
+        "currency": "USD",
+        "confidence": 0.86,
+        "reason": "结汇对应货物或服务贸易收汇"
+      }
+    },
+    {
+      "contains": ["注塑机"],
+      "response": {
+        "scene": "GOODS_TRADE",
+        "amount": 128000,
+        "currency": "USD",
+        "confidence": 0.91,
+        "reason": "购买生产设备属于货物贸易进口"
+      }
+    },
+    {
+      "contains": ["香港", "子公司"],
+      "response": {
+        "scene": "CAPITAL",
+        "amount": null,
+        "currency": null,
+        "confidence": 0.78,
+        "reason": "向境外子公司注资属于资本项下"
+      }
+    },
+    {
+      "contains": ["问个事情"],
+      "response": {
+        "scene": "GOODS_TRADE",
+        "amount": null,
+        "currency": null,
+        "confidence": 0.35,
+        "reason": "信息严重不足，按低置信度返回以验证拒绝逻辑"
+      }
+    }
+  ],
+  "default": {
+    "scene": "UNKNOWN",
+    "amount": null,
+    "currency": null,
+    "confidence": 0.2,
+    "reason": "桩未覆盖该说法"
+  }
+}
