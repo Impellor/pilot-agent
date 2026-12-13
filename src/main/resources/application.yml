@@ -1,0 +1,35 @@
+server:
+  port: 8092
+
+spring:
+  application:
+    name: pilot
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+
+pilot:
+  # memory：零外部依赖，用于本地开发与演示；redis：生产形态（跨实例、跨发版存活）
+  session:
+    store: memory
+    ttl: 7d
+    lock-seconds: 30
+    max-turns: 30
+    max-scene-loops: 2
+    hot-cache-ttl: 1h
+
+  retrieval:
+    top-k: 4
+    # 低于该阈值不硬答，转人工并附候选（见 Guardrail / ChatService）
+    threshold: 0.26
+    bm25-weight: 0.4
+    vector-weight: 0.6
+    embedding-dim: 256
+
+  # 风控要求，不是客套：跨境客户极易把助手说法当成承诺
+  disclaimer: "以上内容仅供接入参考，具体以合同与正式对外文档为准。"
+
+logging:
+  level:
+    com.pb.pilot: INFO
