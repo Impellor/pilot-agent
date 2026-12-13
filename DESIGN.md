@@ -296,3 +296,75 @@ yh:rate:{customerId}        限流令牌
 | 被当成客服吞并 | 立项即锁定 KPI 为接入周期与联调通过率，不用满意度 |
 | 覆盖不足导致信任崩塌 | 宁可转人工，不硬答；转人工时附已检索候选 |
 | 多语言客户 | 二期支持英文提问，术语表带英文别名 |
+
+---
+
+## 13. 模型接入边界与轨迹记录
+
+### 13.1 只在 S1 兜底
+
+规则先跑，命中即用；未命中才调模型。理由有三条，缺一条都不成立：
+
+1. 规则命中时再调模型，是白花成本与延迟，还把确定结果变成不确定的。
+2. 客户的口语说法（「给海外供应商结汇」）确实覆盖不到，这是语言问题，正该模型解决。
+3. 阶段流转、条件边、转人工必须由确定性代码决定 —— 审计要答得出「在第几阶段、依据哪条规则」，
+   模型不能承担这个责任。
+
+模型输出的校验规则（任一不满足即视为未识别，回到「追问一句」）：
+
+| 校验项 | 规则 | 不满足的处理 |
+|---|---|---|
+| 场景枚举 | 必须是四个枚举值之一 | 视为 UNKNOWN |
+| 置信度 | ≥ `pilot.llm.min-confidence`（默认 0.6） | 不接受，回到追问 |
+| 金额 | > 0 且 < 1e12；客户没说必须为 null | 丢弃金额，不清零也不猜 |
+| 币种 | ISO 白名单内 | 丢弃币种，退回规则判定 |
+| JSON 合法性 | 可解析（允许 ```json 包裹） | 记 `invalid-json`，回到追问 |
+
+### 13.2 三种实现与降级
+
+| mode | 行为 | 用途 |
+|---|---|---|
+| disabled | 不调用 | 默认；纯规则跑通全链路 |
+| fixture | 读 `data/llm-fixtures.json` 返回预置 JSON | 无 key 环境验证「调用 → 解析 → 校验 → 降级」链路 |
+| openai | POST `/chat/completions` | 真实模型，OpenAI 兼容协议 |
+
+降级规则：`mode=openai` 且无 api-key → 自动退回 disabled 并记 `statusNote`；
+调用超时 / 非 2xx / 空内容 → `LlmResult.ok=false`，本轮按规则结果继续，**不抛异常、不阻断对话**。
+可用性优先于聪明程度。
+
+### 13.3 轨迹的数据结构
+
+每轮一条，字段与 Langfuse generation 对齐，换出口不改模型：
+
+```json
+{
+  "sessionId": "s1", "turn": 2,
+  "stageBefore": "S1_SCENE", "stageAfter": "S2_PRODUCT",
+  "scene": "GOODS_TRADE", "sceneSource": "llm",
+  "route": "PILOT", "routeReason": "接入期咨询", "guardHit": null,
+  "retrievals": [{"query":"...","docId":"MAT-001","section":"1. 必交材料",
+                  "score":0.619,"bm25":32.185,"vector":0.439,"accepted":true}],
+  "llmCalls": [{"purpose":"intent","model":"fixture","promptVersion":"intent-v1",
+                "tokensIn":21,"tokensOut":48,"latencyMs":1,"ok":true,"note":""}],
+  "tools": ["customer.profile","product.catalog","material.rules"],
+  "citationCount": 6, "checklistSize": 4, "criticalMiss": false, "elapsedMs": 3.42
+}
+```
+
+三个字段存在的理由：
+
+- `retrievals[].accepted`：召回但被阈值挡下的命中也要记。只记 citations 只能知道用了哪几篇，
+  算不出「引用准确率」的分母。
+- `sceneSource`：区分 `rule` / `llm` / `rule-miss:low-confidence` / `rule-miss:call-failed` /
+  `rule-miss:model-unknown` / `rule-miss:invalid-json`。混成一个「识别失败」，运维上无法处置。
+- `promptVersion`：改了提示词不改版本号，分数变化就无法归因 —— 这是评测能成立的前提。
+
+### 13.4 到 Langfuse 的距离
+
+当前 trace 写在日志与内存环形缓冲里。接 Langfuse 需要的只是把 `record()` 的出口从
+日志改成 POST `/api/public/ingestion`（`trace-create` + `generation-create`），
+数据结构已经对齐，属于替换出口而非重新设计。
+
+先不接的理由：没有 token 消耗的系统上 trace 与成本聚合没有意义，
+而自托管 Langfuse 需要 Postgres + ClickHouse + Redis + MinIO 四件套，成本与收益不匹配。
+顺序必须是「先接模型 → 再接观测平台」，反过来是给自己装一个没有刻度的仪表。

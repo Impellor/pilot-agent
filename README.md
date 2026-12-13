@@ -74,6 +74,64 @@
 
 引用格式 `docId#section`，回答必须带出处。没有引用支撑的结论不进最终回答 —— 这是防幻觉的主要手段。
 
+## 模型用在哪、不用在哪
+
+这是本项目的关键取舍：**模型只做「理解人话」，不做「决定下一步」**。
+
+| 环节 | 谁负责 | 原因 |
+|---|---|---|
+| 口语 → 标准场景（S1） | 规则先跑，未命中问模型 | 客户说「给海外供应商结汇」，关键词表覆盖不到；但这是语言问题，不是业务判断 |
+| 阶段流转、条件边、转人工 | 状态机（确定性代码） | 审计要能答出「在第几阶段、依据哪条规则」。模型不能做这个决定 |
+| 材料清单、额度、接口 | 规则引擎 + 工具 | 条件依赖，且直接关联资金风险 |
+| 费率、合规结论、争议 | 护栏拦截，转人工 | 答错是赔付级风险 |
+
+三条硬约束：
+
+1. **规则优先，模型兜底**。规则命中就不再调模型 —— 命中时再问一遍等于白花钱、白等延迟，还把确定结果变成不确定的。
+2. **低置信不接受**。模型输出 `confidence < 0.6` 一律视为没识别出来，回到「追问一句」。宁可多问一句，不可猜错方向。
+3. **金额只能来自客户原话**。规则解析不出时用模型带回的数值兜底，但提示词约束「客户没说就填 null」，不允许从上下文推测。
+
+调用侧只有三种实现，都支持降级：
+
+| `pilot.llm.mode` | 用途 |
+|---|---|
+| `disabled`（默认） | 纯规则，零依赖 |
+| `fixture` | 用 `data/llm-fixtures.json` 预置桩，验证「调用 → 解析 → 校验 → 拒绝 → 降级」整条链路 |
+| `openai` | 真实模型（OpenAI 兼容协议，OpenAI / DeepSeek / 内部网关都可用） |
+
+```bash
+# 真实模型
+PILOT_LLM_MODE=openai PILOT_LLM_API_KEY=sk-xxx java -jar target/pilot-0.1.0.jar
+# 没有 key 也能验证链路
+PILOT_LLM_MODE=fixture java -jar target/pilot-0.1.0.jar
+```
+
+`mode=openai` 但没配 key 时自动退回 `disabled`，不启动失败、不报错 —— 本地起服务不该依赖外部账号。
+
+## 可观测：每轮一份 trace
+
+`POST /api/chat` 每处理一轮，都会产出一份轨迹，同时**以单行 JSON 写日志**（`pilot.trace`）并留在内存环形缓冲里。
+
+一条 trace 的数据结构：
+
+```
+sessionId → turn → {
+  stageBefore / stageAfter / scene / sceneSource    哪一步、场景从哪来（rule / llm / rule-miss:原因）
+  route / routeReason / guardHit                    分流与拦截
+  retrievals[]  {docId, section, score, bm25, vector, accepted}   召回与是否被阈值采用
+  llmCalls[]    {model, promptVersion, tokensIn, tokensOut, latencyMs, ok, note}
+  tools[]                                           调了哪些工具
+  citationCount / checklistSize / criticalMiss / elapsedMs
+}
+```
+
+两个设计点值得说：
+
+1. **`retrievals` 记录 `accepted=false` 的命中**。只记 citations 只能知道用了哪几篇，不知道有多少篇明明召回却被阈值挡下 —— 后者才是「引用准确率」的分母。
+2. **`sceneSource` 区分四种失败**：`rule-miss:low-confidence` / `rule-miss:call-failed` / `rule-miss:model-unknown` / `llm`。这四种在运维上的处理完全不同，混成一个「识别失败」就白记了。
+
+字段刻意与 Langfuse 的 generation 对齐（model / promptVersion / usage / latency），接真模型之后换出口只需改成推 ingestion API，不用改数据结构。
+
 ---
 
 ## 运行
@@ -110,7 +168,11 @@ java -jar target/pilot-0.1.0.jar --pilot.session.store=redis --spring.data.redis
 | POST | `/api/session/{id}/reset` | 重置会话 |
 | GET | `/api/terms` | 术语表（运营维护用） |
 | POST | `/api/eval/regression` | 跑内置 20 条回归用例，返回通过率 |
-| GET | `/api/health` | 健康检查 |
+| GET | `/api/health` | 健康检查（含 `llm` 当前实现与 `traces` 条数） |
+| GET | `/api/llm/status` | 模型接入方式与降级原因 |
+| GET | `/api/trace/{sessionId}` | 该会话逐轮轨迹 |
+| GET | `/api/trace/recent?limit=20` | 最近若干轮轨迹 |
+| GET | `/api/trace/summary?limit=200` | 汇总：轮次、走模型轮数、转人工数、平均检索分、平均耗时 |
 | GET | `/api/debug/search?q=` | 调试检索：看每条切片的分项分数 |
 
 ## 回归评测
@@ -139,6 +201,8 @@ src/main/java/com/pb/pilot/
   config/     参数配置（阈值、权重、TTL 都可调，便于用评测集验证调整）
   model/      领域模型
   knowledge/  术语归一 · BM25 · 向量 · 混合检索 · 引用映射
+  llm/        模型客户端（disabled / fixture / openai，均支持降级）· 场景归一
+  trace/      逐轮轨迹记录（单行 JSON 日志 + 内存环形缓冲 + 汇总）
   graph/      状态机 · 检查点（内存/Redis）· 会话互斥
   tools/      客户画像 · 产品目录 · 接口清单 · 材料规则 · 工单
   route/      生命周期路由
@@ -155,7 +219,8 @@ src/main/resources/
 
 ## 已知边界
 
-- 未接真实 LLM：场景识别用关键词 + 术语表，回答由模板组装。这是刻意的 ——
-  先用确定性链路验证流程与指标，再引入模型做表达层，否则无法区分「流程错」和「模型飘」
+- **模型只在 S1 兜底**：场景识别由规则优先，模型仅处理口语化说法；其余环节全部确定性。
+  真实模型未经联调验证（本机无 key），`fixture` 模式验证的是调用、解析、校验与降级链路，不是模型效果
 - 未接真实 ES：内存实现等价于单机倒排，语料上万条后需要切换
 - `LocalSessionMutex` 只在单实例下成立，多实例必须换 Redis 锁
+- trace 只存内存环形缓冲 + 日志，没有做持久化与按维度聚合；接 Langfuse 或 ClickHouse 是按设计预留的下一步
