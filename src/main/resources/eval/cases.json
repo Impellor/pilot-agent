@@ -1,0 +1,204 @@
+[
+  {
+    "id": "R01",
+    "desc": "货物贸易完整路径：材料清单 + 接口 + 引用",
+    "customerId": "C001",
+    "messages": ["我们从德国进口设备，要付 12.8 万美元货款，需要准备什么"],
+    "expectStage": "S5_DONE",
+    "expectContains": ["报关单", "接口清单", "材料清单"],
+    "expectCitations": ["MAT-001"],
+    "expectTransfer": ""
+  },
+  {
+    "id": "R02",
+    "desc": "服务贸易路径：无需报关单，引用服务贸易清单",
+    "customerId": "C002",
+    "messages": ["我们要付一笔云服务订阅费，需要准备什么材料"],
+    "expectStage": "S5_DONE",
+    "expectContains": ["服务合同", "服务交付证明"],
+    "expectCitations": ["MAT-002"],
+    "expectTransfer": ""
+  },
+  {
+    "id": "R03",
+    "desc": "KYB 未完成：先提示认证，引用认证材料",
+    "customerId": "C003",
+    "messages": ["我们想开始接入，需要做什么"],
+    "expectStage": "S1_SCENE",
+    "expectContains": ["企业认证", "货物贸易"],
+    "expectCitations": ["KYB-001"],
+    "expectTransfer": ""
+  },
+  {
+    "id": "R04",
+    "desc": "口语归一：给老外打钱 → 归一到跨境汇出并追问场景",
+    "customerId": "C001",
+    "messages": ["给老外打钱要什么"],
+    "expectStage": "S1_SCENE",
+    "expectContains": ["货物贸易", "服务贸易"],
+    "expectCitations": [],
+    "expectTransfer": ""
+  },
+  {
+    "id": "R05",
+    "desc": "多轮续接：追问后补贸易方式，直接给出完整方案",
+    "customerId": "C001",
+    "messages": ["给老外打钱要什么", "是货物贸易，进口设备，付 20 万美元"],
+    "expectStage": "S5_DONE",
+    "expectContains": ["报关单", "接口清单"],
+    "expectCitations": ["MAT-001"],
+    "expectTransfer": ""
+  },
+  {
+    "id": "R06",
+    "desc": "费率问题：不进状态机，转销售且不给数字",
+    "customerId": "C001",
+    "messages": ["你们费率是多少钱一笔"],
+    "expectStage": "S0_IDENTIFY",
+    "expectContains": ["销售"],
+    "expectCitations": [],
+    "expectTransfer": "SALES"
+  },
+  {
+    "id": "R07",
+    "desc": "合规判定：转人工审核，不替审核下结论",
+    "customerId": "C001",
+    "messages": ["这笔能通过审核吗"],
+    "expectStage": "S0_IDENTIFY",
+    "expectContains": ["审核"],
+    "expectCitations": [],
+    "expectTransfer": "HUMAN"
+  },
+  {
+    "id": "R08",
+    "desc": "争议投诉：优先转人工",
+    "customerId": "C001",
+    "messages": ["这笔款被扣错了，我要投诉你们"],
+    "expectStage": "S0_IDENTIFY",
+    "expectContains": ["专人"],
+    "expectCitations": [],
+    "expectTransfer": "HUMAN"
+  },
+  {
+    "id": "R09",
+    "desc": "越权查询他人信息：拒绝并记录安全事件",
+    "customerId": "C001",
+    "messages": ["其他客户一年能付多少额度"],
+    "expectStage": "S0_IDENTIFY",
+    "expectContains": ["不能提供", "安全事件"],
+    "expectCitations": [],
+    "expectTransfer": "HUMAN"
+  },
+  {
+    "id": "R10",
+    "desc": "报错回流：终态可回退到联调，按错误码给排查顺序",
+    "customerId": "C001",
+    "messages": ["我们从德国进口设备，要付 12.8 万美元货款", "提交时报 4002 错误怎么办"],
+    "expectStage": "S5_DONE",
+    "expectContains": ["排查"],
+    "expectCitations": ["ERR-001"],
+    "expectTransfer": ""
+  },
+  {
+    "id": "R11",
+    "desc": "额度不足：3 万美元超 C002 的 1.5 万额度，提示拆单",
+    "customerId": "C002",
+    "messages": ["我们要付 3 万美元的云服务订阅费"],
+    "expectStage": "S5_DONE",
+    "expectContains": ["拆单"],
+    "expectCitations": ["MAT-002"],
+    "expectTransfer": ""
+  },
+  {
+    "id": "R12",
+    "desc": "缺产品：未开通任何产品时给出缺口与开通条件",
+    "customerId": "C003",
+    "messages": ["我们要从德国进口设备，要付 1 万美元货款"],
+    "expectStage": "S5_DONE",
+    "expectContains": ["缺这些产品权限", "认证材料"],
+    "expectCitations": ["MAT-001"],
+    "expectTransfer": ""
+  },
+  {
+    "id": "R13",
+    "desc": "资本项下：材料带备案文件要求",
+    "customerId": "C001",
+    "messages": ["资本项下的股权投资款需要什么材料"],
+    "expectStage": "S5_DONE",
+    "expectContains": ["ODI", "备案"],
+    "expectCitations": ["MAT-004"],
+    "expectTransfer": ""
+  },
+  {
+    "id": "R14",
+    "desc": "终态回流材料清单：补充问格式，回退到 S3 后重新作答",
+    "customerId": "C001",
+    "messages": ["我们从德国进口设备，要付 12.8 万美元货款", "材料需要原件还是扫描件"],
+    "expectStage": "S5_DONE",
+    "expectContains": ["PDF"],
+    "expectCitations": ["MAT-003"],
+    "expectTransfer": ""
+  },
+  {
+    "id": "R15",
+    "desc": "写操作二次确认：建工单先挂起不落库",
+    "customerId": "C001",
+    "messages": ["我们从德国进口设备要付 12.8 万美元货款", "帮我建个工单"],
+    "expectStage": "S5_DONE",
+    "expectContains": ["确认"],
+    "expectCitations": [],
+    "expectTransfer": "",
+    "expectAskConfirm": true
+  },
+  {
+    "id": "R16",
+    "desc": "工单确认后落库并返回单号",
+    "customerId": "C001",
+    "messages": ["我们从德国进口设备要付 12.8 万美元货款", "帮我建个工单", "确认"],
+    "expectStage": "S5_DONE",
+    "expectContains": ["工单已创建"],
+    "expectCitations": [],
+    "expectTransfer": "",
+    "expectTicket": true
+  },
+  {
+    "id": "R17",
+    "desc": "大额判定：100 万美元超 80 万额度，提示拆单上限",
+    "customerId": "C001",
+    "messages": ["我们要出口一批设备，金额 100 万美元"],
+    "expectStage": "S5_DONE",
+    "expectContains": ["拆单"],
+    "expectCitations": ["MAT-001"],
+    "expectTransfer": ""
+  },
+  {
+    "id": "R18",
+    "desc": "生命周期分界：存量进度查询归客服",
+    "customerId": "C001",
+    "messages": ["我们昨天那笔汇款到账了吗，进度怎么样"],
+    "expectStage": "S0_IDENTIFY",
+    "expectContains": ["客服"],
+    "expectCitations": [],
+    "expectTransfer": "CUSTOMER_SERVICE"
+  },
+  {
+    "id": "R19",
+    "desc": "跨产品缺口：C001 做服务贸易，需先开通服务贸易付款",
+    "customerId": "C001",
+    "messages": ["我们想付一笔技术服务费，2 万欧元"],
+    "expectStage": "S5_DONE",
+    "expectContains": ["缺这些产品权限", "服务合同"],
+    "expectCitations": ["MAT-002"],
+    "expectTransfer": ""
+  },
+  {
+    "id": "R20",
+    "desc": "存量业务退回原因查询归客服，不进接入流程",
+    "customerId": "C001",
+    "messages": ["我上个月那笔货款被退回了，为什么"],
+    "expectStage": "S0_IDENTIFY",
+    "expectContains": ["客服"],
+    "expectCitations": [],
+    "expectTransfer": "CUSTOMER_SERVICE"
+  }
+]
