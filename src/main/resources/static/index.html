@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>引航 Agent · 对客接入知识助手</title>
+<style>
+  :root {
+    --bg: #f5f6f8;
+    --panel: #ffffff;
+    --ink: #1b1f24;
+    --muted: #6b7280;
+    --line: #e5e7eb;
+    --brand: #1d4ed8;
+    --brand-soft: #eef2ff;
+    --warn: #b45309;
+    --warn-soft: #fef3c7;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 14px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    height: 100vh; display: flex; flex-direction: column;
+  }
+  header {
+    padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  header .sub { color: var(--muted); font-size: 12px; }
+  #stagebar { margin-left: auto; display: flex; gap: 4px; align-items: center; }
+  .pill {
+    font-size: 12px; padding: 3px 9px; border-radius: 999px;
+    background: #f1f2f4; color: var(--muted); white-space: nowrap;
+  }
+  .pill.active { background: var(--brand); color: #fff; }
+  .pill.done { background: var(--brand-soft); color: var(--brand); }
+  main { flex: 1; overflow-y: auto; padding: 20px; }
+  .wrap { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+  .msg { display: flex; gap: 10px; }
+  .msg.user { flex-direction: row-reverse; }
+  .avatar {
+    width: 30px; height: 30px; border-radius: 50%; flex: 0 0 30px;
+    display: grid; place-items: center; font-size: 12px; font-weight: 600;
+  }
+  .avatar.bot { background: var(--brand); color: #fff; }
+  .avatar.me { background: #d1d5db; color: #374151; }
+  .bubble {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 12px 14px; max-width: 720px; white-space: pre-wrap; word-break: break-word;
+  }
+  .msg.user .bubble { background: var(--brand); color: #fff; border-color: var(--brand); }
+  .meta { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .cite {
+    font-size: 11px; background: #eff6ff; color: #1e40af; border: 1px solid #bfdbfe;
+    border-radius: 6px; padding: 1px 6px; cursor: default;
+  }
+  .cite span.v { color: #64748b; }
+  .transfer {
+    border-left: 3px solid var(--warn); background: var(--warn-soft);
+    padding: 8px 10px; border-radius: 6px; font-size: 12px; color: #92400e; margin-top: 8px;
+  }
+  .cl { margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 8px; }
+  .cl-item { display: flex; gap: 8px; font-size: 13px; padding: 2px 0; }
+  .cl-item .tag { font-size: 11px; border-radius: 4px; padding: 0 5px; background: #fee2e2; color: #991b1b; flex: 0 0 auto; }
+  .cl-item .tag.opt { background: #e5e7eb; color: #4b5563; }
+  footer { background: var(--panel); border-top: 1px solid var(--line); padding: 12px 20px; }
+  .composer { max-width: 860px; margin: 0 auto; display: flex; gap: 8px; }
+  input[type=text] {
+    flex: 1; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px;
+    font-size: 14px; outline: none;
+  }
+  input[type=text]:focus { border-color: var(--brand); }
+  button {
+    padding: 10px 16px; border: 0; border-radius: 8px; background: var(--brand); color: #fff;
+    font-size: 14px; cursor: pointer;
+  }
+  button:disabled { opacity: .5; cursor: default; }
+  .ghost { background: #fff; color: var(--muted); border: 1px solid var(--line); }
+  .disclaimer { max-width: 860px; margin: 8px auto 0; color: var(--muted); font-size: 11px; }
+  .sys { text-align: center; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>引航 Agent · 对客接入知识助手</h1>
+    <div class="sub">客服答「我的单子怎么了」，引航答「我怎么才能有单子」</div>
+  </div>
+  <div id="stagebar"></div>
+</header>
+
+<main>
+  <div class="wrap" id="log"></div>
+</main>
+
+<footer>
+  <div class="composer">
+    <input id="input" type="text" placeholder="例如：我们从德国进口设备，要付 12.8 万美元货款，需要准备什么" autocomplete="off">
+    <button id="send">发送</button>
+    <button id="reset" class="ghost">重置会话</button>
+  </div>
+  <div class="disclaimer" id="disclaimer"></div>
+</footer>
+
+<script>
+const STAGES = [
+  ['S0_IDENTIFY', '识别客户'],
+  ['S1_SCENE', '确认场景'],
+  ['S2_PRODUCT', '核对产品'],
+  ['S3_CHECKLIST', '材料清单'],
+  ['S4_INTEGRATION', '联调指引'],
+  ['S5_DONE', '完成']
+];
+
+const state = {
+  sessionId: localStorage.getItem('pilot.sid') || 's-' + Math.random().toString(36).slice(2, 8),
+  customerId: 'C001',
+  stage: 'S0_IDENTIFY'
+};
+localStorage.setItem('pilot.sid', state.sessionId);
+
+const logEl = document.getElementById('log');
+const inputEl = document.getElementById('input');
+const sendEl = document.getElementById('send');
+
+function renderStages() {
+  const bar = document.getElementById('stagebar');
+  const order = STAGES.map(s => s[0]);
+  const cur = order.indexOf(state.stage);
+  bar.innerHTML = '';
+  STAGES.forEach(([code, label], i) => {
+    const el = document.createElement('span');
+    el.className = 'pill' + (code === state.stage ? ' active' : (cur > i ? ' done' : ''));
+    el.textContent = label;
+    bar.appendChild(el);
+  });
+  if (state.stage === 'TRANSFER') {
+    const t = document.createElement('span');
+    t.className = 'pill active';
+    t.textContent = '转人工';
+    bar.appendChild(t);
+  }
+}
+
+function esc(s) {
+  return (s || '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+}
+
+function addUser(text) {
+  const d = document.createElement('div');
+  d.className = 'msg user';
+  d.innerHTML = `<div class="avatar me">我</div><div class="bubble">${esc(text)}</div>`;
+  logEl.appendChild(d);
+  scroll();
+}
+
+function addBot(reply) {
+  const d = document.createElement('div');
+  d.className = 'msg';
+  let html = '<div class="avatar bot">引</div><div class="bubble">' + esc(reply.reply);
+
+  if (reply.checklist && reply.checklist.length) {
+    html += '<div class="cl">';
+    reply.checklist.forEach(it => {
+      html += `<div class="cl-item"><span class="tag ${it.required ? '' : 'opt'}">${it.required ? '必交' : '选交'}</span>`
+        + `<div><b>${esc(it.name)}</b> <span style="color:#6b7280">${esc(it.note || '')}</span></div></div>`;
+    });
+    html += '</div>';
+  }
+
+  if (reply.citations && reply.citations.length) {
+    html += '<div class="meta">出处：';
+    reply.citations.forEach(c => {
+      html += `<span class="cite" title="${esc(c.snippet)}">${esc(c.docId)}#${esc(c.section)} <span class="v">${esc(c.docVersion)}</span></span>`;
+    });
+    html += '</div>';
+  }
+
+  if (reply.transfer) {
+    html += `<div class="transfer">已转 ${esc(reply.transfer.target)} · ${esc(reply.transfer.reason)}</div>`;
+  }
+
+  if (reply.ticketNo) {
+    html += `<div class="transfer">工单号 ${esc(reply.ticketNo)}</div>`;
+  }
+
+  html += '</div>';
+  d.innerHTML = html;
+  logEl.appendChild(d);
+  scroll();
+}
+
+function addSys(text) {
+  const d = document.createElement('div');
+  d.className = 'sys';
+  d.textContent = text;
+  logEl.appendChild(d);
+}
+
+function scroll() {
+  document.querySelector('main').scrollTop = 1e9;
+}
+
+async function send() {
+  const text = inputEl.value.trim();
+  if (!text) return;
+  addUser(text);
+  inputEl.value = '';
+  sendEl.disabled = true;
+  try {
+    const res = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: state.sessionId, customerId: state.customerId, message: text })
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const reply = await res.json();
+    state.stage = reply.stage;
+    renderStages();
+    addBot(reply);
+    if (reply.disclaimer) document.getElementById('disclaimer').textContent = reply.disclaimer;
+  } catch (e) {
+    addSys('请求失败：' + e.message);
+  } finally {
+    sendEl.disabled = false;
+    inputEl.focus();
+  }
+}
+
+sendEl.addEventListener('click', send);
+inputEl.addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
+
+document.getElementById('reset').addEventListener('click', async () => {
+  await fetch(`/api/session/${state.sessionId}/reset`, { method: 'POST' });
+  logEl.innerHTML = '';
+  state.stage = 'S0_IDENTIFY';
+  renderStages();
+  addSys('会话已重置');
+});
+
+renderStages();
+addSys('试试：给老外打钱要什么 · 我们要付云服务订阅费 · 你们费率多少 · 帮我建个工单');
+inputEl.focus();
+</script>
+</body>
+</html>
