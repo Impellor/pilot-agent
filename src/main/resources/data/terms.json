@@ -1,0 +1,122 @@
+[
+  {
+    "standard": "跨境汇出",
+    "synonyms": ["打钱", "给老外打钱", "汇钱出去", "转账到国外", "往外付款", "付外汇", "汇款出去"],
+    "definition": "境内主体向境外收款人支付款项，需提交交易背景材料并通过真实性审核。",
+    "docIds": ["TERM-001", "MAT-001"],
+    "apiIds": ["API-001"],
+    "reviewedBy": "product-ops"
+  },
+  {
+    "standard": "贸易材料",
+    "synonyms": ["单据", "材料", "资料", "单子材料", "合同发票", "证明文件"],
+    "definition": "证明交易真实性与合规性的合同、发票、物流单据等文件集合。",
+    "docIds": ["MAT-001", "MAT-003"],
+    "apiIds": ["API-001"],
+    "reviewedBy": "product-ops"
+  },
+  {
+    "standard": "报关单",
+    "synonyms": ["报关单据", "海关单", "报关文件", "海关申报单"],
+    "definition": "进出口货物向海关申报后形成的单据，是货物贸易背景真实性的核心凭证。",
+    "docIds": ["MAT-001", "TERM-002"],
+    "apiIds": ["API-001"],
+    "reviewedBy": "product-ops"
+  },
+  {
+    "standard": "提单",
+    "synonyms": ["海运提单", "提货单", "b/l", "bl单"],
+    "definition": "承运人签发的货物运输凭证，证明货物已发运。",
+    "docIds": ["MAT-001"],
+    "apiIds": ["API-001"],
+    "reviewedBy": "product-ops"
+  },
+  {
+    "standard": "贸易方式",
+    "synonyms": ["交易方式", "贸易类型", "业务类型", "货物还是服务"],
+    "definition": "区分货物贸易、服务贸易与资本项下，不同方式适用的材料与接口完全不同。",
+    "docIds": ["TERM-001"],
+    "apiIds": [],
+    "reviewedBy": "product-ops"
+  },
+  {
+    "standard": "申报要素",
+    "synonyms": ["申报信息", "报关要素", "商品编码", "hs编码", "hs code", "税则号"],
+    "definition": "报关时需申报的品名、规格、数量、单价、原产国等要素，与合同发票必须一致。",
+    "docIds": ["TERM-002"],
+    "apiIds": ["API-001"],
+    "reviewedBy": "product-ops"
+  },
+  {
+    "standard": "额度",
+    "synonyms": ["限额", "额度余额", "能付多少", "卡额度", "被限制了", "额度不够"],
+    "definition": "客户在单一币种下可用的支付上限，由授信与已用额度共同决定。",
+    "docIds": ["QUOTA-001"],
+    "apiIds": ["API-003"],
+    "reviewedBy": "product-ops"
+  },
+  {
+    "standard": "拆单",
+    "synonyms": ["拆分", "分批付款", "分开付", "分几笔付", "拆开付"],
+    "definition": "单笔金额超过限额时分多笔支付，需保证总额与合同一致且不规避额度管控。",
+    "docIds": ["QUOTA-001"],
+    "apiIds": ["API-003"],
+    "reviewedBy": "product-ops"
+  },
+  {
+    "standard": "企业认证",
+    "synonyms": ["kyb", "实名认证", "认证", "企业核验", "开户认证"],
+    "definition": "对客户主体资质、股权与实际控制人的核验，是接入的前置条件。",
+    "docIds": ["KYB-001", "MAT-001"],
+    "apiIds": [],
+    "reviewedBy": "compliance"
+  },
+  {
+    "standard": "结售汇",
+    "synonyms": ["换汇", "结汇", "购汇", "换钱", "外汇兑换"],
+    "definition": "人民币与外币之间的兑换业务，需区分经常项目与资本项目。",
+    "docIds": ["PROD-001"],
+    "apiIds": ["API-003"],
+    "reviewedBy": "product-ops"
+  },
+  {
+    "standard": "联调",
+    "synonyms": ["对接测试", "调试", "接口联调", "测试环境", "沙箱", "sandbox"],
+    "definition": "客户系统与支付接口的对接验证过程，通常在沙箱环境完成。",
+    "docIds": ["ERR-001", "API-001"],
+    "apiIds": ["API-001", "API-004"],
+    "reviewedBy": "tech-support"
+  },
+  {
+    "standard": "服务贸易",
+    "synonyms": ["服务费", "技术服务费", "订阅费", "云服务", "软件授权费", "咨询费"],
+    "definition": "跨境交付的服务类交易，材料以合同、发票与服务说明为主，无需报关单。",
+    "docIds": ["MAT-002", "PROD-002"],
+    "apiIds": ["API-002"],
+    "reviewedBy": "product-ops"
+  },
+  {
+    "standard": "资本项下",
+    "synonyms": ["股权投资", "增资", "外债", "odi", "fdi", "利润汇出"],
+    "definition": "涉及资本账户的交易，需提供备案或登记文件，审核口径与经常项目不同。",
+    "docIds": ["MAT-004"],
+    "apiIds": ["API-001"],
+    "reviewedBy": "compliance"
+  },
+  {
+    "standard": "收款人",
+    "synonyms": ["收款方", "对方账户", "收款账号", "收款人信息", "beneficiary"],
+    "definition": "境外收款主体，名称与账号必须与合同一致，名称不一致是最常见的退回原因之一。",
+    "docIds": ["MAT-003", "ERR-001"],
+    "apiIds": ["API-001"],
+    "reviewedBy": "product-ops"
+  },
+  {
+    "standard": "审核时效",
+    "synonyms": ["多久到账", "几天能到", "处理时间", "时效", "什么时候到"],
+    "definition": "材料提交后的审核与到账时间，取决于材料完整性与收款行处理速度。",
+    "docIds": ["SLA-001"],
+    "apiIds": ["API-004"],
+    "reviewedBy": "product-ops"
+  }
+]
