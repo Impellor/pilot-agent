@@ -10,7 +10,7 @@ import java.time.Duration;
  */
 @ConfigurationProperties(prefix = "pilot")
 public record PilotProperties(Session session, Retrieval retrieval, Embedding embedding,
-                              Llm llm, Trace trace, String disclaimer) {
+                              Index index, Llm llm, Trace trace, String disclaimer) {
 
     public record Session(
             String store,
@@ -49,6 +49,19 @@ public record PilotProperties(Session session, Retrieval retrieval, Embedding em
         public boolean remote() {
             return "ollama".equalsIgnoreCase(mode);
         }
+    }
+
+    /**
+     * 检索底座。kind=memory 零依赖跑通全链路；kind=qdrant 用 Qdrant（dense + sparse 单库混合）。
+     * collection 按 embedding 维度命名并区分版本：换模型/维度时不复用旧集合，避免「服务正常、答案全错」。
+     */
+    public record Index(String kind, Qdrant qdrant) {
+        public boolean qdrantEnabled() {
+            return "qdrant".equalsIgnoreCase(kind);
+        }
+    }
+
+    public record Qdrant(String url, String apiKey, String collection, boolean recreateOnStart, Duration timeout) {
     }
 
     /**

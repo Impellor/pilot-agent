@@ -1,6 +1,6 @@
 package com.pb.pilot.graph;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import com.pb.pilot.config.PilotProperties;
 import com.pb.pilot.model.SessionState;
 import org.slf4j.Logger;

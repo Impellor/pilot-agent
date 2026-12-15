@@ -1,7 +1,7 @@
 package com.pb.pilot.knowledge;
 
 import com.pb.pilot.config.PilotProperties;
-import org.springframework.stereotype.Component;
+import org.springframework.ai.embedding.EmbeddingModel;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -10,15 +10,14 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 混合检索：BM25 关键词 + 向量语义，两路合并后按产品与场景过滤重排。
+ * 内存检索实现：BM25 关键词 + 向量语义，两路合并后按产品与场景过滤重排。零外部依赖，默认实现。
  *
  * <p>融合公式 {0.4 * bm25_norm + 0.6 * cos}，其中 bm25_norm 用饱和函数
  * {@code bm25 / (bm25 + k)} 而非 min-max 归一。原因很实际：min-max 会把候选里
  * 最差的那条拉成 0、最好的那条拉成 1，于是「最高分」永远是 1.0，
  * 设计文档里「检索最高分 < 阈值则转人工」这条护栏就永远不会触发了。
  */
-@Component
-public class HybridRetriever {
+public class InMemoryKnowledgeIndex implements KnowledgeIndex {
 
     /** BM25 饱和常数：单条强命中约 0.8，弱命中约 0.3 */
     private static final double BM25_SATURATION = 4.0;
@@ -31,19 +30,25 @@ public class HybridRetriever {
     private final double bm25Weight;
     private final double vectorWeight;
 
-    public HybridRetriever(DocStore store, PilotProperties props) {
-        this.chunks = store.all();
+    public InMemoryKnowledgeIndex(List<DocChunk> chunks, PilotProperties props, EmbeddingModel embeddingModel) {
+        this.chunks = chunks;
         this.bm25 = new Bm25Index(chunks);
         EmbeddingProvider hash = new HashingEmbedding(props.retrieval().embeddingDim(), bm25::idf);
         this.embedding = props.embedding() != null && props.embedding().remote()
-                ? new OllamaEmbeddingProvider(props.embedding(), hash)
+                ? new OllamaEmbeddingProvider(embeddingModel, props.embedding(), hash)
                 : hash;
         this.vectors = embedding.embedAll(chunks.stream().map(DocChunk::indexText).toList());
         this.bm25Weight = props.retrieval().bm25Weight();
         this.vectorWeight = props.retrieval().vectorWeight();
     }
 
+    @Override
+    public String kind() {
+        return "memory";
+    }
+
     /** 向量通道当前是谁在算、有没有在降级 —— 与模型一样，不能把降级当能力 */
+    @Override
     public Map<String, Object> embeddingStatus() {
         if (embedding instanceof OllamaEmbeddingProvider remote) {
             return remote.status();
@@ -56,13 +61,24 @@ public class HybridRetriever {
         return body;
     }
 
+    @Override
+    public Map<String, Object> indexStatus() {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("kind", "memory");
+        body.put("degraded", false);
+        body.put("points", chunks.size());
+        body.put("embedding", embedding.kind());
+        body.put("dim", embedding.dim());
+        body.put("note", "内存全量扫描：BM25 + 向量，无 ANN 索引");
+        return body;
+    }
+
+    @Override
     public String embeddingKind() {
         return embedding.kind();
     }
 
-    public record Scored(DocChunk chunk, double score, double bm25Score, double vectorScore) {
-    }
-
+    @Override
     public List<Scored> search(String query, Set<String> products, Set<String> scenes, int topK) {
         List<String> tokens = Tokenizer.tokenize(query);
         if (tokens.isEmpty()) {
@@ -89,6 +105,7 @@ public class HybridRetriever {
         return scored.size() > topK ? scored.subList(0, topK) : scored;
     }
 
+    @Override
     public int corpusSize() {
         return chunks.size();
     }

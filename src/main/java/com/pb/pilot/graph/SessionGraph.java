@@ -2,7 +2,7 @@ package com.pb.pilot.graph;
 
 import com.pb.pilot.config.PilotProperties;
 import com.pb.pilot.knowledge.CitationMapper;
-import com.pb.pilot.knowledge.HybridRetriever;
+import com.pb.pilot.knowledge.KnowledgeIndex;
 import com.pb.pilot.knowledge.TermDictionary;
 import com.pb.pilot.llm.IntentNormalizer;
 import com.pb.pilot.model.ApiSpec;
@@ -52,7 +52,7 @@ public class SessionGraph {
     private static final String CHECKLIST_SLOT = "\u0000CHECKLIST\u0000";
 
     private final TermDictionary terms;
-    private final HybridRetriever retriever;
+    private final KnowledgeIndex retriever;
     private final CitationMapper citationMapper;
     private final CustomerDirectory customers;
     private final ProductCatalog productCatalog;
@@ -62,7 +62,7 @@ public class SessionGraph {
     private final PilotProperties props;
 
     public SessionGraph(TermDictionary terms,
-                        HybridRetriever retriever,
+                        KnowledgeIndex retriever,
                         CitationMapper citationMapper,
                         CustomerDirectory customers,
                         ProductCatalog productCatalog,
@@ -335,9 +335,9 @@ public class SessionGraph {
      */
     private void cite(SessionState st, Ctx ctx, String query, Set<String> products,
                       Set<String> scenes, int topK, boolean critical) {
-        List<HybridRetriever.Scored> hits = retriever.search(terms.canonicalize(query), products, scenes, topK);
+        List<KnowledgeIndex.Scored> hits = retriever.search(terms.canonicalize(query), products, scenes, topK);
         boolean any = false;
-        for (HybridRetriever.Scored hit : hits) {
+        for (KnowledgeIndex.Scored hit : hits) {
             boolean accepted = hit.score() >= props.retrieval().threshold();
             // 召回但被阈值挡下的也要记：只记 citations 只能知道用了哪几篇，
             // 不知道有多少篇明明召回了却没被采用 —— 后者才是「引用准确率」的分母

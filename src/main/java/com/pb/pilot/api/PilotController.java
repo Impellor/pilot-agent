@@ -3,7 +3,7 @@ package com.pb.pilot.api;
 import com.pb.pilot.eval.RegressionRunner;
 import com.pb.pilot.graph.CheckpointStore;
 import com.pb.pilot.knowledge.DocStore;
-import com.pb.pilot.knowledge.HybridRetriever;
+import com.pb.pilot.knowledge.KnowledgeIndex;
 import com.pb.pilot.knowledge.TermDictionary;
 import com.pb.pilot.llm.ConfiguredLlmClient;
 import com.pb.pilot.model.ChatReply;
@@ -34,14 +34,14 @@ public class PilotController {
     private final CheckpointStore store;
     private final TermDictionary terms;
     private final DocStore docs;
-    private final HybridRetriever retriever;
+    private final KnowledgeIndex retriever;
     private final TicketService tickets;
     private final RegressionRunner regression;
     private final TraceRecorder traceRecorder;
     private final ConfiguredLlmClient llm;
 
     public PilotController(ChatService chatService, CheckpointStore store, TermDictionary terms,
-                           DocStore docs, HybridRetriever retriever, TicketService tickets,
+                           DocStore docs, KnowledgeIndex retriever, TicketService tickets,
                            RegressionRunner regression, TraceRecorder traceRecorder,
                            ConfiguredLlmClient llm) {
         this.chatService = chatService;
@@ -91,9 +91,16 @@ public class PilotController {
         body.put("store", store.kind());
         body.put("tickets", tickets.size());
         body.put("llm", llm.kind());
+        body.put("index", retriever.kind());
         body.put("embedding", retriever.embeddingKind());
         body.put("traces", traceRecorder.size());
         return body;
+    }
+
+    /** 索引底座状态：实际在服务的是 memory 还是 qdrant、有没有降级、collection 与维度 */
+    @GetMapping("/index/status")
+    public Map<String, Object> indexStatus() {
+        return retriever.indexStatus();
     }
 
     /** 向量通道状态：现在是真模型在算，还是已经降级到哈希 */

@@ -1,7 +1,7 @@
 package com.pb.pilot.tools;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import com.pb.pilot.model.ProductSpec;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Component;

@@ -47,9 +47,18 @@
 ├──────────────────────────────────────────────────────┤
 │ 能力层   术语归一 · 混合检索 · 工具调用 · 护栏 · 方案生成 │
 ├──────────────────────────────────────────────────────┤
-│ 数据层   ES(文档+向量) · MySQL(术语/归档) · Redis(会话态) │
+│ 数据层   Qdrant(文档切片+向量) · MySQL(画像/术语/元数据/归档) · Redis(会话态) │
 └──────────────────────────────────────────────────────┘
 ```
+
+**数据归属**（哪些进向量库、哪些不进，划清楚 RAG 与业务才不会互相污染）：
+
+| 数据 | 存放 | 说明 |
+|---|---|---|
+| 知识文档切片（接口文档 / 材料规则 / 产品说明 / 术语定义） | **Qdrant**（dense + sparse + payload） | 唯一进入向量库的数据；payload 只有文档属性，不含任何客户字段 |
+| 客户画像（已开通产品、额度、KYB 状态、结算方式） | **MySQL / 客户中心** | 工具精确查询后把 products 集合传给检索作为过滤条件；**不 JOIN、不进索引** |
+| 术语表、`doc_meta`、`session_archive` | **MySQL** | 关系型数据：评审、审计、运营查询 |
+| 会话状态、检查点 | Redis / 内存 | 热态 TTL 7 天 |
 
 一次请求的处理顺序：
 
@@ -63,10 +72,12 @@
 
 | 技术 | 用途 | 为什么是它 |
 |---|---|---|
-| Spring Boot 3 | 编排与 API | 公司现有网关、监控、发布流程都是这套，落地成本最低 |
-| Spring AI / LLM 抽象 | 模型调用、工具 schema | 屏蔽厂商差异，可切换模型 |
+| Spring Boot 4.1 | 编排与 API | Spring Framework 7 / Jakarta EE 11 / Tomcat 11，最低 JDK 17（项目用 JDK 21）；与 Spring AI 2.0 同源，公司现有网关、监控、发布流程可平滑承接 |
+| Spring AI 2.0（ChatClient / EmbeddingModel） | 模型调用、向量化 | `spring-ai-starter-model-openai` 提供 `OpenAiChatModel` + `ChatClient`（OpenAI 兼容协议，用于 S1 意图归一，请求级 options 控制模型/温度/JSON 模式）；`spring-ai-starter-model-ollama` 提供 `EmbeddingModel`（bge-m3）。BOM 统一版本，屏蔽厂商差异，可切换模型与模型网关 |
+| 自研 `KnowledgeIndex` 适配 Qdrant（混合检索层） | dense + sparse 混合检索 + payload 过滤 | Spring AI 2.0.3 的 `QdrantVectorStore` 只支持 dense 单路，无法表达 sparse 关键词通道与「通用切片不限定 products」的过滤语义；因此混合检索保留窄接口自研适配层（REST 直连），换底座不动编排 |
 | LangGraph | 流程原型验证（Python 侧） | 状态机边界先在小样本上验，再在 Java 侧重写，避免边写边改 |
-| Elasticsearch kNN | 文档检索（向量 + BM25 混合） | 复用现有 ES 集群，不引入向量库；混合排序比纯向量准 |
+| Qdrant | 知识检索底座（dense + sparse 混合 + payload 过滤） | **主选。** 一个库同时承担向量与关键词两路，原生同查询融合；payload 过滤强，正好匹配 products/scenes 过滤；单二进制/单容器，部署比 ES/Milvus 轻；中文分词复用项目自写的「单字+二元组」`Tokenizer`，不依赖 ES 的 IK 插件 |
+| Elasticsearch kNN（备选） | 文档检索（BM25 + 向量混合） | 公司已有 ES 集群时复用，不新增存储；mapping 保留在 `src/main/resources/es/`，当前不落地 |
 | bge-m3（Ollama） | 文本向量化，1024 维 | 本地可跑、数据不出内网，符合合规要求；接口可换模型网关 |
 | MySQL | 术语表、文档元数据、会话归档 | 需要事务与关系查询的部分 |
 | Redis | 会话状态、会话互斥、热点缓存、限流 | 跨实例、跨发版存活；TTL 天然适配会话生命周期 |
@@ -130,7 +141,9 @@
 
 ## 5. RAG 设计
 
-### 切片策略
+**定稿选型**：Qdrant 作为知识检索底座（dense + sparse 单库混合）；客户画像、术语表、元数据、会话归档留在 MySQL；ES kNN 仅作「公司已有集群」时的备选，不落地。数据归属见 §2。
+
+### 5.1 切片策略
 
 | 文档类型 | 切片方式 | 理由 |
 |---|---|---|
@@ -139,42 +152,77 @@
 | 材料规则 | 按贸易方式切分，附带适用条件 | 条件依赖，必须带条件字段 |
 | 术语定义 | 一条术语一片 | 用于归一和解释 |
 
-每片带元数据：`docId / docVersion / 生效日期 / 适用产品 / 适用场景 / 章节路径`。
+每片的 payload：`docId / docVersion / title / section / text / docType / apiId / effectiveAt / products / scenes`。**payload 只有文档属性，不含任何客户字段**（客户隔离靠过滤集合，不靠把画像塞进向量库）。
 
-### 检索
+### 5.2 Qdrant collection 设计
 
-混合检索，两路合并：
+```
+collection: pilot_doc_v1          别名: pilot_doc（上层只认别名）
+  vectors:
+    dense : size=1024  distance=Cosine     # bge-m3；hash 降级模式为 256 维
+    sparse: {}                              # TF-IDF 权重由应用侧写入
+  payload: docId, docVersion, title, section, text, docType, apiId, effectiveAt, products[], scenes[]
+  payload 索引: docId / products / scenes / docType（keyword）
+  point id: UUIDv5(docId#section)           # 幂等 upsert，重复写入不产生重复点
+```
 
-1. **BM25 关键词**：术语命中，解决「客户用了正确术语但表述不同」
-2. **kNN 向量**：语义召回，解决「客户用土话」
+**sparse 通道由应用侧生成**（不依赖 Qdrant 内置 BM25，中文支持弱）：
 
-融合：`score = 0.4 * bm25_norm + 0.6 * cos_sim`，再按客户已开通产品过滤重排（不相关产品的要求会误导客户）。
+- 分词复用 `Tokenizer`（单字 + 二元组，无词典依赖），与内存实现同一套口径；
+- 权重按 BM25F 口径：title ×3、section ×2、tf 饱和、乘 idf；
+- term 哈希为 uint32 下标写入 `indices`，权重写入 `values`；查询侧同法生成，内积即关键词得分。
 
-向量通道是接口，两种实现：
+**过滤**：`products` / `scenes` 为空则不加条件；非空时每一维是 Qdrant `should` 组：`match any(集合)` **或** `is_empty(字段)`。后半句不能省——products/scenes 为空的切片是通用切片（报错码对照、材料格式要求），语义与内存实现的 `matchesProducts/matchesScenes` 一致（空集合 = 恒匹配）；只写 `match any` 会把通用切片全部漏掉（实测 R10/R14 两条回归因此失败）。过滤集合由画像工具先算出（本场景相关产品的并集），再作为参数传入，**不与 MySQL 做 JOIN**。
+
+**写入与同步**（启动时执行，幂等）：对账 `scroll` 现有 point → 先删「索引里有、知识源已没有」的地址（删除同步优先）→ 全量 upsert（point id 为 UUID(docId#section)，重复同步不产生重复点）。collection 维度与当前 embedding 不符时：默认抛 `CollectionMismatch` 直接启动失败（换 collection 名重建）；显式 `recreate-on-start=true` 才删集合重建。Qdrant 连接不可用时降级到内存实现并把 `index` 标为 `memory(degraded)`，`/api/index/status` 给出 `degraded / initError / runtimeFailures / lastError`。
+
+**数据所有权**：MySQL 仍是画像、术语表、`doc_meta`、`session_archive` 的事实源；Qdrant 只是 `doc_meta` + 文档源派生出来的索引，可随时重建。
+
+### 5.3 检索与融合
+
+两路召回：dense 余弦（语义，「客户用土话」）+ sparse 点积（关键词，「术语对但表述不同」）。
+
+融合实现二选一，**当前落地为 B（Java 侧融合）**：
+
+| 方式 | 做法 | 代价 |
+|---|---|---|
+| A. Qdrant 内融合 | Query API `prefetch(dense, sparse)` → RRF / DBSF | 融合口径换成排名制，与现有加权公式不同，阈值重标 |
+| B. Java 侧融合（当前） | 两路各查 Qdrant 取候选（每路 `max(topK*5, 20)`）回 Java，沿用 `0.4 * sat(keyword) + 0.6 * cos`，`sat(s)=s/(s+4)` | sparse 分需做饱和归一，常数要标定；但公式与 memory 实现一致，trace 里 `bm25/vector` 两列语义对齐，回归 20 条在 hash 维度下与 memory 同为 20/20 |
+
+**分数口径**：不同后端、不同 embedding 的分数不可横向比较——阈值必须按模式分别标定（`memory+hash` / `qdrant+bge-m3` 各一套），当前 `0.26` 只对 memory 模式有效。
+
+### 5.4 向量通道（Embedding）
 
 | 实现 | 维度 | 什么时候用 | 失败时 |
 |---|---|---|---|
 | `HashingEmbedding` | 256 | 默认。零依赖，验融合公式与阈值 | — |
-| `OllamaEmbeddingProvider` | 1024（bge-m3） | 需要真实语义召回 | 降级到 hash，并在状态接口里标 `degraded` |
+| `OllamaEmbeddingProvider` | 1024（bge-m3） | 需要真实语义召回（Qdrant 模式的向量来源） | 降级到 hash，并在状态接口里标 `degraded` |
 
 两条实现共用 `VectorMath` 的归一化与余弦口径，避免「两边各算一套、融合权重失去意义」。维度与配置不符时抛 `DimMismatch` 让启动失败，因为旧索引向量与新查询向量不在同一空间时，系统会正常工作但答案全错。
 
-**换 embedding 必须同步做三件事**：重建索引、重跑回归、重新标定阈值。第三步最容易被跳过 —— 真实余弦分布更稠密，同一阈值下护栏的触发率会明显下降。
+**换 embedding 必须同步做三件事**：重建索引（新 collection → 切别名）、重跑回归、重新标定阈值。第三步最容易被跳过 —— 真实余弦分布更稠密，同一阈值下护栏的触发率会明显下降。
 
-
-### 引用
+### 5.5 引用
 
 回答必须携带 `[docId#section]` 形式的出处，前端可点开原文。**没有引用支撑的句子不允许出现在最终回答里**，这是防幻觉的主要手段。
 
-### 知识保鲜
+### 5.6 RAG 维护层（知识保鲜）
 
-| 机制 | 实现 |
-|---|---|
-| 单一事实源 | 文档从 Wiki 单向同步，不手工复制 |
-| 变更即重索引 | 文档变更事件触发重新切片 + 重建索引 |
-| 变更即回归 | 重索引后自动跑回归评测集，召回率下降超 5% 告警 |
-| 未命中回流 | 未命中问题按日聚合进「文档待办」 |
-| 同义词评审 | 同义词新增需评审，避免歧义膨胀 |
+索引是知识源的派生物，不手工维护第二份文档。维护层负责让 `pilot_doc` 与知识源保持一致：
+
+| 环节 | 职责 | 触发 | 现状 |
+|---|---|---|---|
+| 源同步 | Wiki 单向同步为单一事实源，记录 `checksum` 判断变更 | 定时 + 文档变更事件 | 规划（`doc_meta.checksum` 已留字段） |
+| 解析与切片 | 按 §5.1 规则切分，生成 payload；PDF/表格解析器按需接入 | 同步后 | `docs.json` 手工维护 |
+| 向量化与写入 | 批量 embed → upsert 到 `pilot_doc_vN`；tag 切片版本 | 变更 / 换模型 | 内存实现，启动时构建 |
+| 校验与切流 | 校验切片数、抽查引用、跑回归；通过后把别名 `pilot_doc` 从旧版切到 `vN`，旧版延迟删除 | 新索引就绪 | 规划（本地启动重建） |
+| 变更即回归 | 每次重建后自动跑 20 条回归；通过率或引用命中下降超 5% 阻断切流并告警 | 重建后 | 20 条回归已有，自动触发待接 |
+| 过期与下线 | 按 `effectiveAt/docVersion` 做生效校验；源端删除同步 `deleteByDocId`，防止残留已下线规则 | 同步事件 | 规划 |
+| 未命中回流 | `trace.retrievals[].accepted=false` 与 `criticalMiss` 的 query 按日聚合进「文档待办」 | 日报 | trace 已记 `accepted`，聚合待做 |
+| 同义词评审 | 同义词新增走评审（`reviewedBy`），防止歧义膨胀 | 运营流程 | `terms.json` 已带 `reviewedBy` |
+| 评测资产 | 回归集 + 指标：引用准确率、首问解决率、转人工率、误答率 | 每次改切片/模型/权重 | 20 条回归 + 指标口径 §10 已有 |
+
+失效模型：**宁可索引滞后并被回归/未命中发现，也不允许索引里存在知识源已删除的规则**——所以删除同步优先于新增同步，切流前必须过回归。
 
 ---
 
@@ -294,7 +342,7 @@ yh:rate:{customerId}        限流令牌
 | 阶段 | 交付 | 验收 |
 |---|---|---|
 | P0（1 周） | 状态机 + 术语归一 + 内存检索 + Mock 工具 + 聊天页 | 走通一条完整接入路径 |
-| P1（2 周） | ES 混合检索 + Redis 会话 + 真实文档接入 + 引用 | 20 条回归用例全过，引用可点开 |
+| P1（2 周） | Qdrant 混合检索（dense + sparse + payload 过滤）+ 切片同步管道 + Redis 会话 + 引用 | qdrant 模式下 20 条回归全过，引用可点开，换 embedding 可重建并切别名 |
 | P2（2 周） | 护栏 + 转人工 + 工单 + 轨迹外送 ELK | 敏感问题 100% 拦截 |
 | P3（持续） | 知识保鲜自动化 + 指标看板 + 与客服路由合入口 | 文档变更 1 小时内生效 |
 
@@ -306,6 +354,8 @@ yh:rate:{customerId}        限流令牌
 |---|---|
 | 幻觉被当承诺 | 强制引用 + 免责声明 + 敏感问题转人工 |
 | 知识腐化 | 变更触发重索引 + 回归评测 + 未命中回流 |
+| 索引与知识源不同步 | 单一事实源 + 删除同步优先 + 新 collection 校验后切别名 + 回归不过阻断切流（§5.6） |
+| 阈值随后端/模型漂移 | 阈值按 `index 模式 × embedding` 分别标定并记入评测记录，禁止跨模式复用 |
 | 被当成客服吞并 | 立项即锁定 KPI 为接入周期与联调通过率，不用满意度 |
 | 覆盖不足导致信任崩塌 | 宁可转人工，不硬答；转人工时附已检索候选 |
 | 多语言客户 | 二期支持英文提问，术语表带英文别名 |

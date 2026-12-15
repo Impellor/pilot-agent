@@ -4,6 +4,21 @@ server:
 spring:
   application:
     name: pilot
+  # Spring AI 2.x：模型连接参数交给 starter 自动配置；是否真正调用仍由 pilot.llm.mode / pilot.embedding.mode 决定
+  ai:
+    model:
+      chat: openai
+      embedding: ollama
+    openai:
+      base-url: ${PILOT_LLM_BASE_URL:https://api.openai.com/v1}
+      api-key: ${PILOT_LLM_API_KEY:}
+      chat:
+        model: ${PILOT_LLM_MODEL:gpt-4o-mini}
+        temperature: 0
+    ollama:
+      base-url: ${PILOT_EMBED_BASE_URL:http://127.0.0.1:11434}
+      embedding:
+        model: ${PILOT_EMBED_MODEL:bge-m3}
   data:
     redis:
       host: ${REDIS_HOST:127.0.0.1}
@@ -36,6 +51,18 @@ pilot:
     # 必须与模型输出一致：换模型不改这里，旧索引向量与新查询向量不在同一空间，检索会整体错位
     dim: ${PILOT_EMBED_DIM:1024}
     timeout: 10s
+
+  # 检索底座。memory：零依赖，BM25 + 向量全量扫描；qdrant：dense + sparse 单库混合 + payload 过滤
+  index:
+    kind: ${PILOT_INDEX_KIND:memory}
+    qdrant:
+      url: ${PILOT_QDRANT_URL:http://127.0.0.1:6333}
+      api-key: ${PILOT_QDRANT_API_KEY:}
+      # collection 名带维度/模型便于区分版本，换 embedding 时用新名字重建（见 DESIGN.md §5.2）
+      collection: ${PILOT_QDRANT_COLLECTION:pilot_doc}
+      # true：启动时若 collection 维度与当前 embedding 不符，删集合重建（会清空旧索引）
+      recreate-on-start: ${PILOT_QDRANT_RECREATE:false}
+      timeout: 10s
 
   # 模型只参与「口语 → 标准场景」的理解，不参与分支决策。
   # disabled：纯规则，零依赖；fixture：用预置桩验证调用与降级链路；openai：真实模型

@@ -1,9 +1,10 @@
 package com.pb.pilot.llm;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import com.pb.pilot.config.PilotProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.stereotype.Component;
 
 /**
@@ -21,13 +22,13 @@ public class ConfiguredLlmClient implements LlmClient {
     private final LlmClient delegate;
     private final String note;
 
-    public ConfiguredLlmClient(PilotProperties props, ObjectMapper mapper) {
+    public ConfiguredLlmClient(PilotProperties props, ObjectMapper mapper, ChatClient.Builder chatClientBuilder) {
         PilotProperties.Llm cfg = props.llm();
         String mode = cfg.mode() == null ? "disabled" : cfg.mode().toLowerCase();
         boolean keyReady = cfg.apiKey() != null && !cfg.apiKey().isBlank();
         this.delegate = switch (mode) {
             case "openai" -> keyReady
-                    ? new OpenAiCompatibleClient(cfg, mapper)
+                    ? new SpringAiLlmClient(chatClientBuilder, cfg)
                     : new DisabledLlmClient();
             case "fixture" -> new FixtureLlmClient(mapper);
             default -> new DisabledLlmClient();

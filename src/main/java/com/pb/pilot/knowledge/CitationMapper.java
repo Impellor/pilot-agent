@@ -11,7 +11,7 @@ public class CitationMapper {
 
     private static final int SNIPPET_MAX = 120;
 
-    public Citation toCitation(HybridRetriever.Scored scored) {
+    public Citation toCitation(KnowledgeIndex.Scored scored) {
         DocChunk chunk = scored.chunk();
         String snippet = chunk.text().length() <= SNIPPET_MAX
                 ? chunk.text()

@@ -9,6 +9,8 @@
 本项目把这些散落的文档，变成一个**按客户实际情况生成接入方案**的向导。
 它不是 FAQ 机器人：有阶段、有条件边、有断点恢复，走完就结束，输出是一份可执行的清单。
 
+**技术栈**：Spring Boot 4.1.3 · Spring AI 2.0.3（ChatClient / EmbeddingModel / OpenAI + Ollama starter）· JDK 21 · Qdrant（dense + sparse）· Redis · MySQL
+
 ---
 
 ## 与智能客服的硬分界
@@ -34,7 +36,7 @@
 路由层   生命周期判定 + 分流（客服 / 销售 / 人工）
 编排层   状态机：阶段流转、条件边、中断等待、断点恢复
 能力层   术语归一 · 混合检索 · 工具调用 · 护栏 · 方案生成
-数据层   ES(文档+向量) · MySQL(术语/归档) · Redis(会话态)
+数据层   Qdrant(文档切片+向量) · MySQL(画像/术语/元数据/归档) · Redis(会话态)
 ```
 
 一次请求的处理顺序：
@@ -62,6 +64,8 @@
 
 ## 检索
 
+**存储底座**：定稿为 Qdrant（dense + sparse 单库混合 + payload 过滤，collection 设计见 `DESIGN.md` §5.2），ES kNN 仅作备选；`pilot.index.kind=memory` 是零依赖默认实现，`qdrant` 已在本仓库落地（REST 直连 + 启动幂等同步 + 删除对账）。客户画像、术语表、元数据、归档留在 MySQL，不进向量库。RAG 维护层（源同步 / 重索引切别名 / 变更即回归 / 未命中回流 / 同义词评审）见 `DESIGN.md` §5.6。
+
 混合检索两路合并：`score = 0.4 * bm25_norm + 0.6 * cos`，再按产品与场景过滤。
 
 两处与常见做法不同，都是有原因的：
@@ -79,7 +83,7 @@
 | 模式 | 实现 | 用途 | 语义能力 |
 |---|---|---|---|
 | `hash`（默认） | `HashingEmbedding`：token 哈希到 256 维、idf 加权后归一 | 零依赖跑通全链路，验融合与阈值 | 无。「打钱」和「汇款」不会被拉近 |
-| `ollama` | `OllamaEmbeddingProvider`：`POST /api/embed`，bge-m3 1024 维 | 真实语义召回 | 有。`给老外打钱 ↔ 境外付款` 余弦 0.724，`↔ 申报要素` 仅 0.355 |
+| `ollama` | `OllamaEmbeddingProvider`：包装 Spring AI `EmbeddingModel`（Ollama starter，`/api/embed`），bge-m3 1024 维；本地缓存 512 条、维度校验、失败降级 | 真实语义召回 | 有。`给老外打钱 ↔ 境外付款` 余弦 0.724，`↔ 申报要素` 仅 0.355 |
 
 同一套 20 条回归在两种模式下的实测差异：
 
@@ -135,6 +139,16 @@ PILOT_LLM_MODE=fixture java -jar target/pilot-0.1.0.jar
 
 `mode=openai` 但没配 key 时自动退回 `disabled`，不启动失败、不报错 —— 本地起服务不该依赖外部账号。
 
+### Spring AI 2.x 在项目里的分工
+
+| 能力 | Spring AI 组件 | 本项目怎么用 |
+|---|---|---|
+| 意图归一调用 | `ChatClient` + `OpenAiChatModel`（`spring-ai-starter-model-openai`） | `SpringAiLlmClient`：`prompt().system().user().options(...)`，请求级 `OpenAiChatOptions` 控制模型 / 温度 / `ResponseFormat.JSON_OBJECT`；连接参数走 `spring.ai.openai.*`；异常统一收敛成 `LlmResult.fail`，无 key 时自动退回 `disabled` |
+| 向量化 | `EmbeddingModel`（`spring-ai-starter-model-ollama`，`spring.ai.ollama.embedding.model=bge-m3`） | `OllamaEmbeddingProvider` 包装 `EmbeddingModel`，只保留工程约束：512 条 LRU 缓存、批量一次 `EmbeddingRequest`、`float[]→double[]` 后本地 L2 归一、维度校验、失败降级到哈希向量 |
+| 检索 / 向量库 | 自研 `KnowledgeIndex` 适配 Qdrant（dense + sparse 混合） | Spring AI 2.0.3 的 `QdrantVectorStore` 只支持 dense 单路，无法表达 sparse 关键词通道与「通用切片无 products 限定」的过滤语义，所以混合检索不走 `VectorStore` 实现；`VectorStore` 的 metadata filter 思路（`products / scenes` 下推）在本项目里由 Qdrant payload filter 等价实现 |
+
+JDK 21 + Spring Boot 4.1.3（Spring Framework 7 / Jakarta EE 11 / Tomcat 11）：`@ConfigurationProperties` 记录绑定、`ObjectMapper` 注入已切到 Jackson 3（`tools.jackson.*`），与 Spring AI 2.0.3 同源。
+
 ## 可观测：每轮一份 trace
 
 `POST /api/chat` 每处理一轮，都会产出一份轨迹，同时**以单行 JSON 写日志**（`pilot.trace`）并留在内存环形缓冲里。
@@ -169,16 +183,65 @@ java -jar target/pilot-0.1.0.jar
 # 打开 http://localhost:8092
 ```
 
-零外部依赖：会话存内存、检索在内存、工具走本地 JSON、无模型调用也能跑通全链路。
+零外部账号依赖：会话存内存、检索默认内存、工具走本地 JSON、无模型 key 也能跑通全链路（Spring AI starter 已加载，`mode=disabled` 时不发起调用）。
 所有能力都在接口后面，换生产实现不改上层：
 
 | 能力 | 本地实现 | 生产实现 |
 |---|---|---|
+| 模型调用 | `DisabledLlmClient` / `FixtureLlmClient`（`pilot.llm.mode=disabled / fixture`） | `SpringAiLlmClient`：Spring AI `ChatClient` + `OpenAiChatModel`（`spring.ai.openai.*`，OpenAI / DeepSeek / 内部网关等 OpenAI 兼容协议） |
 | 会话检查点 | `InMemoryCheckpointStore` | `RedisCheckpointStore`（`pilot.session.store=redis`） |
 | 会话互斥 | `LocalSessionMutex`（JVM 内锁） | Redis `SET NX PX`（多实例必须换） |
-| 文档检索 | 内存 BM25 + 向量检索 | Elasticsearch kNN（mapping 见 `src/main/resources/es/`） |
-| 向量化 | `HashingEmbedding`（零依赖）/ `OllamaEmbeddingProvider`（bge-m3） | 公司统一模型网关 |
+| 文档检索 | `InMemoryKnowledgeIndex`（BM25 + 向量全量扫描，默认） | `QdrantKnowledgeIndex`（dense + sparse 单库混合 + payload 过滤，主选）；ES kNN 为备选（mapping 见 `src/main/resources/es/`） |
+| 向量化 | `HashingEmbedding`（零依赖）/ `OllamaEmbeddingProvider`（Spring AI `EmbeddingModel` → Ollama bge-m3） | 公司统一模型网关（替换 `EmbeddingModel` 实现即可） |
 | 客户/产品/接口 | 本地 JSON | 内部客户中心 / 产品中心 / 网关 |
+
+### 当前阶段：模型与外部 API 全部走 Mock
+
+演示/开发阶段不接真实模型和真实业务系统，所有外部依赖都用本地桩顶替，链路与生产一致：
+
+| 外部依赖 | Mock 方式 | 对应配置 |
+|---|---|---|
+| LLM（意图归一） | `fixture` 预置桩，或 `openai` 模式指向本地模拟网关 `scripts/mock_ai_servers.py`（模拟 OpenAI `/chat/completions`，返回 JSON、usage 与鉴权头） | `PILOT_LLM_MODE=fixture` 或 `openai` + `PILOT_LLM_BASE_URL=http://127.0.0.1:11500/v1` + 任意 `PILOT_LLM_API_KEY` |
+| Embedding | 默认 `hash`（零依赖哈希向量）；或 `ollama` 模式指向本地模拟 Ollama（批量返回 8 维归一向量） | `PILOT_EMBED_MODE=ollama PILOT_EMBED_DIM=8 PILOT_EMBED_BASE_URL=http://127.0.0.1:11501` |
+| 客户 / 产品 / 接口目录 | `src/main/resources/data/*.json` 本地数据 | 无需配置，生产替换为内部客户中心 / 产品中心 / 网关 |
+| 知识检索 | 默认内存索引；或本地 Qdrant 二进制（真实组件，数据是 `docs.json` 的 18 片切片） | `PILOT_INDEX_KIND=memory` / `qdrant` |
+
+一键跑「Mock 模型 + 真实 Spring AI 调用链路」：
+
+```bash
+# 终端 1：起本地模拟网关（OpenAI 11500 / Ollama 11501）
+python scripts/mock_ai_servers.py
+# 终端 2：以 Spring AI 走 mock 网关（检索默认内存 + hash 向量）
+PILOT_LLM_MODE=openai PILOT_LLM_API_KEY=mock-key PILOT_LLM_BASE_URL=http://127.0.0.1:11500/v1 \
+java -jar target/pilot-0.1.0.jar
+```
+
+这条路径验证的是 Spring AI 的真实调用行为（`ChatClient` 消息结构 / `response_format` / 鉴权头 / token 统计 / `EmbeddingModel` 批量请求与维度校验），不是模型效果。后续接真实模型只需换 `PILOT_LLM_BASE_URL + API_KEY + MODEL` 与 `PILOT_EMBED_MODE=ollama`（真实 Ollama 或公司模型网关），代码不动。
+
+实测两条组合（2026-12-15）：
+
+| 组合 | 回归 | 说明 |
+|---|---|---|
+| Mock LLM + 默认 hash 向量 | **20/20** | 推荐的演示/回归配置；模糊说法会走 `rule-miss:model-unknown` 后追问场景 |
+| Mock LLM + Mock Ollama 向量（8 维） | 13/20 | 只用于验证 `EmbeddingModel` 调用链（`provider=spring-ai`、18 条批量、`failures=0`）；Mock 向量是无语义的哈希，会拉低召回，**不要用于回归或演示** |
+
+Mock 网关的意图判定是按关键词模拟的（`scripts/mock_ai_servers.py` 的 `pick_scene`），只覆盖 4 个标准场景；验收真实模型效果需要接真实模型 + 重标 `threshold`。
+
+开 Qdrant 检索（KnowledgeIndex 适配层 REST 直连；Spring AI 的 `QdrantVectorStore` 只支持 dense，混合检索不走它）：
+
+```bash
+# 1) 起 Qdrant（本地开发单容器/单二进制即可）
+docker run -p 6333:6333 qdrant/qdrant
+# 2) 以 qdrant 底座启动；collection 自动创建、启动时幂等同步切片
+PILOT_INDEX_KIND=qdrant PILOT_QDRANT_URL=http://127.0.0.1:6333 java -jar target/pilot-0.1.0.jar
+```
+
+契约是 `KnowledgeIndex`（`search / kind / embeddingStatus / indexStatus`）：memory、qdrant 两种实现，换底座不动编排与回归用例。几条硬规则：
+
+- **collection 维度必须与 embedding 一致**：不符时抛 `CollectionMismatch` 直接启动失败（换 collection 名重建，或显式 `pilot.index.qdrant.recreate-on-start=true`），不静默截断
+- **Qdrant 连不上**：降级到内存检索不阻断对话，`/api/health` 的 `index` 会显示 `memory(degraded)`，`/api/index/status` 写明 `degraded / lastError`
+- **启动即对账**：删掉索引里有、知识源已没有的切片（删除同步优先），再按 `UUID(docId#section)` 幂等 upsert
+- **阈值按模式标定**：hash / bge-m3 的分数分布不同，`threshold` 不能跨模式复用
 
 开 Redis 会话：
 
@@ -195,7 +258,9 @@ java -jar target/pilot-0.1.0.jar --pilot.session.store=redis --spring.data.redis
 | POST | `/api/session/{id}/reset` | 重置会话 |
 | GET | `/api/terms` | 术语表（运营维护用） |
 | POST | `/api/eval/regression` | 跑内置 20 条回归用例，返回通过率 |
-| GET | `/api/health` | 健康检查（含 `llm` 当前实现与 `traces` 条数） |
+| GET | `/api/health` | 健康检查（含 `llm`、`index`、`embedding` 当前实现与 `traces` 条数） |
+| GET | `/api/index/status` | 索引底座状态：memory / qdrant、是否降级、collection、维度、点位 |
+| GET | `/api/embedding/status` | 向量通道状态：hash / ollama、维度、是否降级 |
 | GET | `/api/llm/status` | 模型接入方式与降级原因 |
 | GET | `/api/trace/{sessionId}` | 该会话逐轮轨迹 |
 | GET | `/api/trace/recent?limit=20` | 最近若干轮轨迹 |
@@ -227,8 +292,8 @@ curl -s -X POST http://localhost:8092/api/eval/regression
 src/main/java/com/pb/pilot/
   config/     参数配置（阈值、权重、TTL 都可调，便于用评测集验证调整）
   model/      领域模型
-  knowledge/  术语归一 · BM25 · 向量 · 混合检索 · 引用映射
-  llm/        模型客户端（disabled / fixture / openai，均支持降级）· 场景归一
+  knowledge/  术语归一 · KnowledgeIndex 契约 · 内存检索 · Qdrant 检索（dense+sparse）· sparse 编码 · 引用映射
+  llm/        模型客户端（Spring AI ChatClient · disabled / fixture，均支持降级）· 场景归一
   trace/      逐轮轨迹记录（单行 JSON 日志 + 内存环形缓冲 + 汇总）
   graph/      状态机 · 检查点（内存/Redis）· 会话互斥
   tools/      客户画像 · 产品目录 · 接口清单 · 材料规则 · 工单
@@ -240,14 +305,17 @@ src/main/java/com/pb/pilot/
 src/main/resources/
   data/       术语表 / 文档切片 / 客户 / 产品 / 接口
   eval/       20 条回归用例
-  es/         Elasticsearch mapping
+  es/         Elasticsearch mapping（备选底座，当前不落地）
   static/     聊天页
+scripts/
+  mock_ai_servers.py   本地 Mock 网关：OpenAI 兼容 /chat/completions + Ollama /api/embed
 ```
 
 ## 已知边界
 
 - **模型只在 S1 兜底**：场景识别由规则优先，模型仅处理口语化说法；其余环节全部确定性。
-  真实模型未经联调验证（本机无 key），`fixture` 模式验证的是调用、解析、校验与降级链路，不是模型效果
-- 未接真实 ES：内存实现等价于单机倒排，语料上万条后需要切换
+  **当前阶段模型与外部业务 API 统一 Mock**（见「运行」章节）：真实模型服务未经联调（本机无 key），`fixture` 与本地模拟网关验证的是调用、解析、校验与降级链路；`openai` 路径用本地网关验证了 Spring AI `ChatClient` 的鉴权头、system/user 消息、`response_format=json_object`、token 用量与 trace 落库；客户/产品/接口数据来自 `src/main/resources/data/*.json`，不连内部系统
+- **Qdrant 只用 hash 向量验证过**：`QdrantKnowledgeIndex` 已在 Qdrant 1.20.3 上跑通（18 切片同步、20/20 回归、删除同步、维度不符启动失败、Qdrant 停机降级），并随 Spring Boot 4.1.3 复测通过；真实 bge-m3（1024 维）未联调，Spring AI `EmbeddingModel` 路径仅用本地模拟 Ollama 服务验证了批量请求、维度校验与降级，`threshold` 也未对真实余弦重新标定
+- **RAG 维护层只落地了「启动同步」**：幂等的全量 upsert + 删除对账已有；Wiki 源同步、新 collection 校验后切别名、变更自动回归、未命中回流聚合仍在 `DESIGN.md` §5.6 规划中
 - `LocalSessionMutex` 只在单实例下成立，多实例必须换 Redis 锁
 - trace 只存内存环形缓冲 + 日志，没有做持久化与按维度聚合；落 ELK / ClickHouse 或走 OTLP 外送是按设计预留的下一步

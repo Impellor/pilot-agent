@@ -1,16 +1,10 @@
 package com.pb.pilot.knowledge;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pb.pilot.config.PilotProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.ai.embedding.EmbeddingModel;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -18,9 +12,9 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * 真实语义向量通道：调 Ollama 的 {@code POST /api/embed}（默认模型 bge-m3，1024 维）。
+ * 真实语义向量通道：基于 Spring AI 2.x {@link EmbeddingModel}（Ollama starter，默认模型 bge-m3，1024 维）。
+ * 连接参数由 {@code spring.ai.ollama.*} 自动配置，本类只负责工程约束：
  *
- * <p>三条约束来自实际故障模式，不是防御性编程：
  * <ol>
  *   <li><b>失败必须降级</b>：embedding 服务挂了不能连带对话挂掉。降级到哈希实现后
  *       语义能力归零，但检索仍有词面能力，比 500 强。</li>
@@ -35,11 +29,9 @@ public class OllamaEmbeddingProvider implements EmbeddingProvider {
     private static final Logger log = LoggerFactory.getLogger(OllamaEmbeddingProvider.class);
     private static final int CACHE_LIMIT = 512;
 
-    private final HttpClient http;
-    private final ObjectMapper mapper = new ObjectMapper();
-    private final String url;
+    private final EmbeddingModel embeddingModel;
+    private final String endpoint;
     private final String model;
-    private final Duration timeout;
     private final int expectedDim;
     private final EmbeddingProvider fallback;
 
@@ -52,14 +44,14 @@ public class OllamaEmbeddingProvider implements EmbeddingProvider {
     private volatile String lastError;
     private volatile int dim;
 
-    public OllamaEmbeddingProvider(PilotProperties.Embedding cfg, EmbeddingProvider fallback) {
-        this.url = trimSlash(cfg.baseUrl()) + "/api/embed";
+    public OllamaEmbeddingProvider(EmbeddingModel embeddingModel, PilotProperties.Embedding cfg,
+                                   EmbeddingProvider fallback) {
+        this.embeddingModel = embeddingModel;
+        this.endpoint = trimSlash(cfg.baseUrl()) + "/api/embed";
         this.model = cfg.model();
-        this.timeout = cfg.timeout() == null ? Duration.ofSeconds(10) : cfg.timeout();
         this.expectedDim = cfg.dim();
         this.dim = cfg.dim();
         this.fallback = fallback;
-        this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
     }
 
     @Override
@@ -121,28 +113,17 @@ public class OllamaEmbeddingProvider implements EmbeddingProvider {
         long started = System.nanoTime();
         calls.incrementAndGet();
         try {
-            Map<String, Object> body = new LinkedHashMap<>();
-            body.put("model", model);
-            body.put("input", texts);
-            HttpRequest request = HttpRequest.newBuilder(URI.create(url))
-                    .timeout(timeout)
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)))
-                    .build();
-            HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() != 200) {
-                throw new IllegalStateException("HTTP " + response.statusCode() + " " + cut(response.body()));
+            // Spring AI EmbeddingModel.embed(List<String>) → 一次 EmbeddingRequest 批量发给 Ollama
+            List<float[]> fetched = embeddingModel.embed(texts);
+            if (fetched == null || fetched.size() != texts.size()) {
+                throw new IllegalStateException("返回条数不符: "
+                        + (fetched == null ? 0 : fetched.size()) + "/" + texts.size());
             }
-            JsonNode root = mapper.readTree(response.body());
-            JsonNode arr = root.path("embeddings");
-            if (!arr.isArray() || arr.size() != texts.size()) {
-                throw new IllegalStateException("返回条数不符: " + arr.size() + "/" + texts.size());
-            }
-            List<double[]> vectors = new ArrayList<>(arr.size());
-            for (JsonNode node : arr) {
-                double[] vec = new double[node.size()];
-                for (int i = 0; i < node.size(); i++) {
-                    vec[i] = node.get(i).asDouble();
+            List<double[]> vectors = new ArrayList<>(fetched.size());
+            for (float[] raw : fetched) {
+                double[] vec = new double[raw.length];
+                for (int i = 0; i < raw.length; i++) {
+                    vec[i] = raw[i];
                 }
                 checkDim(vec.length);
                 vectors.add(VectorMath.l2(vec));
@@ -191,8 +172,9 @@ public class OllamaEmbeddingProvider implements EmbeddingProvider {
     public Map<String, Object> status() {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("kind", kind());
+        body.put("provider", "spring-ai");
         body.put("dim", dim);
-        body.put("endpoint", url);
+        body.put("endpoint", endpoint);
         body.put("calls", calls.get());
         body.put("failures", failures.get());
         body.put("avgMs", calls.get() == 0 ? 0 : (double) totalMs.get() / calls.get());
