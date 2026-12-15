@@ -15,8 +15,9 @@ import tools.jackson.databind.ObjectMapper;
  * <ul>
  *   <li>memory（默认）：零依赖，直接跑</li>
  *   <li>qdrant：可用则用 Qdrant；连接失败/初始化失败 → 降级到内存并标记 degraded</li>
- *   <li>维度不符（collection 或 embedding）→ 直接启动失败，不降级：
+ *   <li>维度/schema 不符（collection 或 embedding）→ 直接启动失败，不降级：
  *       降级会把「索引与查询不在同一空间」这种部署错误伪装成正常服务</li>
+ *   <li>知识切片/回读 payload 不符合 schema → 同样直接启动失败（{@code SchemaViolation}）</li>
  * </ul>
  *
  * <p>向量模型统一来自 Spring AI 的 {@link EmbeddingModel}（Ollama starter 自动配置），
@@ -40,7 +41,8 @@ public class KnowledgeConfig {
             QdrantKnowledgeIndex qdrant = new QdrantKnowledgeIndex(store.all(), props, mapper, embeddingModel);
             log.info("检索底座：qdrant collection={} embedding={}", index.qdrant().collection(), qdrant.embeddingKind());
             return new FallbackKnowledgeIndex(qdrant, memory, null);
-        } catch (QdrantKnowledgeIndex.CollectionMismatch | OllamaEmbeddingProvider.DimMismatch e) {
+        } catch (QdrantKnowledgeIndex.CollectionMismatch | QdrantKnowledgeIndex.SchemaViolation
+                 | OllamaEmbeddingProvider.DimMismatch e) {
             throw e;
         } catch (RuntimeException e) {
             log.warn("Qdrant 初始化失败，降级为内存检索：{}", e.getMessage());

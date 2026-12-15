@@ -75,7 +75,7 @@ pilot:
     timeout: 8s
     json-mode: true
     # 改了提示词必须同时改这里，否则 trace 里的版本与真实提示词不一致，分数变化无法归因
-    prompt-version: intent-v1
+    prompt-version: intent-v2
     # 低于该置信度不接受模型的判断，回到「追问一句」，宁可多问不可猜错
     min-confidence: 0.6
 

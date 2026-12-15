@@ -51,6 +51,8 @@ public class QdrantKnowledgeIndex implements KnowledgeIndex {
 
     private static final String DENSE = "dense";
     private static final String SPARSE = "sparse";
+    private static final String EXPECTED_DISTANCE = "Cosine";
+    private static final int VERIFY_SAMPLE = 16;
     private static final double BM25_SATURATION = 4.0;
     private static final double VECTOR_FLOOR = 0.06;
     private static final int UPSERT_BATCH = 64;
@@ -72,6 +74,7 @@ public class QdrantKnowledgeIndex implements KnowledgeIndex {
     private final boolean recreateOnStart;
 
     private volatile int syncedPoints;
+    private volatile String lastVerification = "未校验";
 
     public QdrantKnowledgeIndex(List<DocChunk> chunks, PilotProperties props, ObjectMapper mapper,
                                 EmbeddingModel embeddingModel) {
@@ -103,6 +106,7 @@ public class QdrantKnowledgeIndex implements KnowledgeIndex {
      * 不做「只增不删」，因为知识源删掉的文档若留在索引里，会被当成有效规则引用出去。
      */
     private void sync() {
+        validateSourceChunks();
         List<double[]> dense = embedding.embedAll(chunks.stream().map(DocChunk::indexText).toList());
         for (double[] v : dense) {
             if (v.length != dim) {
@@ -113,28 +117,33 @@ public class QdrantKnowledgeIndex implements KnowledgeIndex {
 
         JsonNode info = call("GET", "/collections/" + collection, null);
         if (info != null) {
-            int existingDim = info.path("result").path("config").path("params")
-                    .path("vectors").path(DENSE).path("size").asInt(-1);
+            JsonNode denseCfg = info.path("result").path("config").path("params").path("vectors").path(DENSE);
+            int existingDim = denseCfg.path("size").asInt(-1);
+            String existingDistance = denseCfg.path("distance").asText("");
             boolean hasSparse = info.path("result").path("config").path("params")
                     .path("sparse_vectors").has(SPARSE);
-            if (existingDim != dim || !hasSparse) {
+            // 距离函数会改变分数含义（Dot 与 Cosine 下「0.26 阈值」不是一回事），必须和维度、sparse 通道一起校验
+            if (existingDim != dim || !hasSparse || !EXPECTED_DISTANCE.equalsIgnoreCase(existingDistance)) {
                 if (!recreateOnStart) {
-                    throw new CollectionMismatch("collection「" + collection + "」现有 dense 维度 " + existingDim
-                            + (hasSparse ? "" : "、缺少 sparse 通道") + "，当前 embedding（" + embedding.kind()
-                            + "）为 " + dim + " 维。请换新 collection 名重建索引（如 " + collection + "_" + dim
-                            + "），或显式开启 pilot.index.qdrant.recreate-on-start=true 后重启");
+                    throw new CollectionMismatch("collection「" + collection + "」现有 schema 不匹配：dense "
+                            + existingDim + " 维 / distance=" + (existingDistance.isBlank() ? "未设置" : existingDistance)
+                            + (hasSparse ? "" : " / 缺少 sparse 通道")
+                            + "，当前需要 dense " + dim + " 维 / distance=" + EXPECTED_DISTANCE + " + sparse"
+                            + "（embedding=" + embedding.kind() + "）。请换新 collection 名重建索引（如 "
+                            + collection + "_" + dim + "），或显式开启 pilot.index.qdrant.recreate-on-start=true 后重启");
                 }
-                log.warn("collection「{}」schema 不匹配（现有 {} 维 / 需要 {} 维），按配置重建", collection, existingDim, dim);
+                log.warn("collection「{}」schema 不匹配（现有 {} 维 distance={} / 需要 {} 维 distance={} + sparse），按配置重建",
+                        collection, existingDim, existingDistance, dim, EXPECTED_DISTANCE);
                 call("DELETE", "/collections/" + collection, null);
                 info = null;
             }
         }
         if (info == null) {
             Map<String, Object> body = new LinkedHashMap<>();
-            body.put("vectors", Map.of(DENSE, Map.of("size", dim, "distance", "Cosine")));
+            body.put("vectors", Map.of(DENSE, Map.of("size", dim, "distance", EXPECTED_DISTANCE)));
             body.put("sparse_vectors", Map.of(SPARSE, Map.of()));
             call("PUT", "/collections/" + collection, body);
-            log.info("已创建 Qdrant collection「{}」：dense {} 维 Cosine + sparse", collection, dim);
+            log.info("已创建 Qdrant collection「{}」：dense {} 维 {} + sparse", collection, dim, EXPECTED_DISTANCE);
         }
 
         Set<String> wanted = new LinkedHashSet<>();
@@ -147,7 +156,61 @@ public class QdrantKnowledgeIndex implements KnowledgeIndex {
             log.info("删除索引中已下线切片 {} 条（知识源已不存在）", stale.size());
         }
         upsert(dense);
+        verifySynced(wanted);
         this.syncedPoints = wanted.size();
+    }
+
+    /** 写入前先校验知识源切片：缺字段/空字段在这里失败，不把半截 payload 写进向量库 */
+    private void validateSourceChunks() {
+        List<String> problems = new ArrayList<>();
+        for (DocChunk chunk : chunks) {
+            String err = validateChunk(chunk);
+            if (err != null) {
+                problems.add(chunk == null ? "null" : chunk.docId() + "#" + chunk.section() + " → " + err);
+            }
+        }
+        if (!problems.isEmpty()) {
+            String shown = problems.size() > 5
+                    ? String.join("；", problems.subList(0, 5)) + "；…共 " + problems.size() + " 条"
+                    : String.join("；", problems);
+            throw new SchemaViolation("知识切片 payload 不符合 schema：" + shown);
+        }
+    }
+
+    /** 同步后回读：总数核对 + 抽样校验 payload，防止「写进去了但格式不对」被当成可用索引 */
+    private void verifySynced(Set<String> wanted) {
+        JsonNode countRoot = call("POST", "/collections/" + collection + "/points/count", Map.of("exact", true));
+        long count = countRoot == null ? -1 : countRoot.path("result").path("count").asLong(-1);
+        if (count != wanted.size()) {
+            throw new SchemaViolation("Qdrant 同步回读失败：collection 点数 " + count + " ≠ 知识切片数 " + wanted.size());
+        }
+        if (wanted.isEmpty()) {
+            lastVerification = "count=0";
+            return;
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("limit", Math.min(VERIFY_SAMPLE, wanted.size()));
+        body.put("with_payload", true);
+        body.put("with_vector", false);
+        JsonNode scroll = call("POST", "/collections/" + collection + "/points/scroll", body);
+        JsonNode list = points(scroll);
+        if (list == null || !list.isArray() || list.isEmpty()) {
+            throw new SchemaViolation("Qdrant 同步回读失败：抽样 scroll 未返回任何 point");
+        }
+        int checked = 0;
+        for (JsonNode point : list) {
+            String id = point.path("id").asText();
+            if (!wanted.contains(id)) {
+                throw new SchemaViolation("Qdrant 同步回读失败：发现不在知识源里的 point " + id);
+            }
+            String err = validatePayload(point.path("payload"));
+            if (err != null) {
+                throw new SchemaViolation("Qdrant 同步回读失败：point " + id + " payload 不符合 schema：" + err);
+            }
+            checked++;
+        }
+        lastVerification = "count=" + count + ", sample=" + checked + "/" + wanted.size() + " ok";
+        log.info("Qdrant 同步回读校验通过：{}", lastVerification);
     }
 
     private void upsert(List<double[]> dense) {
@@ -446,6 +509,7 @@ public class QdrantKnowledgeIndex implements KnowledgeIndex {
         body.put("embedding", embedding.kind());
         body.put("fusion", "java-side: " + keywordWeight + " * sat(sparse) + " + vectorWeight + " * cos");
         body.put("note", "dense + sparse 单库混合，payload 过滤 products/scenes");
+        body.put("lastVerification", lastVerification);
         return body;
     }
 
@@ -459,6 +523,109 @@ public class QdrantKnowledgeIndex implements KnowledgeIndex {
         public CollectionMismatch(String message) {
             super(message);
         }
+    }
+
+    /** 知识切片 / 回读 payload 不符合 schema：同样按部署错误处理，不能降级成「内存能跑就没事」 */
+    public static class SchemaViolation extends RuntimeException {
+        public SchemaViolation(String message) {
+            super(message);
+        }
+    }
+
+    // ---------------------------------------------------------------- payload schema
+
+    /** payload 允许出现的字段，与 {@link #payload(DocChunk)} 一一对应 */
+    private static final Set<String> PAYLOAD_FIELDS = Set.of(
+            "ref", "docId", "docVersion", "title", "section", "text", "docType", "apiId", "effectiveAt",
+            "products", "scenes");
+
+    /**
+     * 校验知识源切片本身（而不是 nvl 之后的 payload）：
+     * docId/title/section/text/docType 必须非空，products/scenes 必须是集合（可为空集，即通用切片），
+     * 其余文本字段必须非 null（允许空串，例如非接口文档的 apiId）。
+     */
+    static String validateChunk(DocChunk c) {
+        if (c == null) {
+            return "切片为空";
+        }
+        List<String> errs = new ArrayList<>();
+        if (isBlank(c.docId())) {
+            errs.add("docId 不能为空");
+        }
+        if (isBlank(c.title())) {
+            errs.add("title 不能为空");
+        }
+        if (isBlank(c.section())) {
+            errs.add("section 不能为空");
+        }
+        if (isBlank(c.text())) {
+            errs.add("text 不能为空");
+        }
+        if (isBlank(c.docType())) {
+            errs.add("docType 不能为空");
+        }
+        if (c.docVersion() == null) {
+            errs.add("docVersion 不能为 null");
+        }
+        if (c.apiId() == null) {
+            errs.add("apiId 不能为 null");
+        }
+        if (c.effectiveAt() == null) {
+            errs.add("effectiveAt 不能为 null");
+        }
+        if (c.products() == null) {
+            errs.add("products 必须是数组（可为空）");
+        }
+        if (c.scenes() == null) {
+            errs.add("scenes 必须是数组（可为空）");
+        }
+        return errs.isEmpty() ? null : String.join("；", errs);
+    }
+
+    /**
+     * 校验从 Qdrant 回读的 payload：允许的字段固定，必填字段必须是非空字符串，
+     * products/scenes 必须是字符串数组（元素也必须是字符串，且不允许 null 元素），
+     * 不接受多余字段 —— 多出来的字段说明写入侧与读取侧口径已经漂移。
+     */
+    static String validatePayload(JsonNode p) {
+        if (p == null || !p.isObject()) {
+            return "payload 不是 JSON 对象";
+        }
+        List<String> errs = new ArrayList<>();
+        java.util.Iterator<String> names = p.propertyNames().iterator();
+        while (names.hasNext()) {
+            String name = names.next();
+            if (!PAYLOAD_FIELDS.contains(name)) {
+                errs.add("多出未定义字段 " + name);
+            }
+        }
+        for (String required : List.of("docId", "docVersion", "title", "section", "text", "docType", "apiId", "effectiveAt")) {
+            JsonNode v = p.get(required);
+            if (v == null || !v.isString()) {
+                errs.add(required + " 缺失或不是字符串");
+            } else if (("docId".equals(required) || "title".equals(required) || "section".equals(required)
+                    || "text".equals(required) || "docType".equals(required)) && v.asText().isBlank()) {
+                errs.add(required + " 不能为空");
+            }
+        }
+        for (String arr : List.of("products", "scenes")) {
+            JsonNode v = p.get(arr);
+            if (v == null || !v.isArray()) {
+                errs.add(arr + " 缺失或不是数组");
+                continue;
+            }
+            for (JsonNode item : v) {
+                if (!item.isString()) {
+                    errs.add(arr + " 元素必须都是字符串");
+                    break;
+                }
+            }
+        }
+        return errs.isEmpty() ? null : String.join("；", errs);
+    }
+
+    private static boolean isBlank(String s) {
+        return s == null || s.isBlank();
     }
 
     // ---------------------------------------------------------------- 小工具

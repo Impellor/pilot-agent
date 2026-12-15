@@ -166,6 +166,8 @@ collection: pilot_doc_v1          别名: pilot_doc（上层只认别名）
   point id: UUIDv5(docId#section)           # 幂等 upsert，重复写入不产生重复点
 ```
 
+**启动期 schema 三层校验**：① 已存在集合校验 dense 维度、`distance=Cosine`、`sparse` 通道，任一不符抛 `CollectionMismatch` 直接启动失败（仅 `recreate-on-start=true` 才删重建）；② 写入前校验知识切片必填字段与集合类型；③ upsert 后回读 `points/count` 核对条数，并抽样 `scroll` 校验 payload 字段/类型/多余字段，不符抛 `SchemaViolation`（同样不降级），校验结果写入 `/api/index/status` 的 `lastVerification`。
+
 **sparse 通道由应用侧生成**（不依赖 Qdrant 内置 BM25，中文支持弱）：
 
 - 分词复用 `Tokenizer`（单字 + 二元组，无词典依赖），与内存实现同一套口径；
@@ -377,11 +379,12 @@ yh:rate:{customerId}        限流令牌
 
 | 校验项 | 规则 | 不满足的处理 |
 |---|---|---|
+| JSON 合法性 | 可解析（允许 ```json 包裹） | 记 `invalid-json`，回到追问 |
+| Schema 格式 | 由 `IntentResult` record 经 `BeanOutputConverter` 生成：必填 `scene/confidence/reason`（非空/数字/非空串）、`amount` 为数字或 null、`currency` 为字符串或 null、`confidence∈[0,1]`、禁止多余字段 | 记 `invalid-schema:<原因>`，回到追问 |
 | 场景枚举 | 必须是四个枚举值之一 | 视为 UNKNOWN |
 | 置信度 | ≥ `pilot.llm.min-confidence`（默认 0.6） | 不接受，回到追问 |
-| 金额 | > 0 且 < 1e12；客户没说必须为 null | 丢弃金额，不清零也不猜 |
+| 金额 | > 0 且 < 1e12；客户没说必须缺省或 null | 丢弃金额，不清零也不猜 |
 | 币种 | ISO 白名单内 | 丢弃币种，退回规则判定 |
-| JSON 合法性 | 可解析（允许 ```json 包裹） | 记 `invalid-json`，回到追问 |
 
 ### 13.2 三种实现与降级
 
@@ -407,7 +410,7 @@ yh:rate:{customerId}        限流令牌
   "route": "PILOT", "routeReason": "接入期咨询", "guardHit": null,
   "retrievals": [{"query":"...","docId":"MAT-001","section":"1. 必交材料",
                   "score":0.619,"bm25":32.185,"vector":0.439,"accepted":true}],
-  "llmCalls": [{"purpose":"intent","model":"fixture","promptVersion":"intent-v1",
+  "llmCalls": [{"purpose":"intent","model":"fixture","promptVersion":"intent-v2",
                 "tokensIn":21,"tokensOut":48,"latencyMs":1,"ok":true,"note":""}],
   "tools": ["customer.profile","product.catalog","material.rules"],
   "citationCount": 6, "checklistSize": 4, "criticalMiss": false, "elapsedMs": 3.42
@@ -419,7 +422,7 @@ yh:rate:{customerId}        限流令牌
 - `retrievals[].accepted`：召回但被阈值挡下的命中也要记。只记 citations 只能知道用了哪几篇，
   算不出「引用准确率」的分母。
 - `sceneSource`：区分 `rule` / `llm` / `rule-miss:low-confidence` / `rule-miss:call-failed` /
-  `rule-miss:model-unknown` / `rule-miss:invalid-json`。混成一个「识别失败」，运维上无法处置。
+  `rule-miss:model-unknown` / `rule-miss:invalid-json` / `rule-miss:invalid-schema`。混成一个「识别失败」，运维上无法处置。
 - `promptVersion`：改了提示词不改版本号，分数变化就无法归因 —— 这是评测能成立的前提。
 
 ### 13.4 到观测平台的距离

@@ -145,6 +145,7 @@ PILOT_LLM_MODE=fixture java -jar target/pilot-0.1.0.jar
 |---|---|---|
 | 意图归一调用 | `ChatClient` + `OpenAiChatModel`（`spring-ai-starter-model-openai`） | `SpringAiLlmClient`：`prompt().system().user().options(...)`，请求级 `OpenAiChatOptions` 控制模型 / 温度 / `ResponseFormat.JSON_OBJECT`；连接参数走 `spring.ai.openai.*`；异常统一收敛成 `LlmResult.fail`，无 key 时自动退回 `disabled` |
 | 向量化 | `EmbeddingModel`（`spring-ai-starter-model-ollama`，`spring.ai.ollama.embedding.model=bge-m3`） | `OllamaEmbeddingProvider` 包装 `EmbeddingModel`，只保留工程约束：512 条 LRU 缓存、批量一次 `EmbeddingRequest`、`float[]→double[]` 后本地 L2 归一、维度校验、失败降级到哈希向量 |
+| 意图归一出参 | `BeanOutputConverter`（Spring AI structured output） | `IntentNormalizer.IntentResult` record 既生成提示词里的 JSON Schema，也负责反序列化；`@Nullable` 字段由 JSpecify 标注为可选，converter 本身宽容，所以 `convert` 前再按同一 schema 做严格校验（多余字段 / 缺字段 / 类型强转一律 `invalid-schema` 拒收） |
 | 检索 / 向量库 | 自研 `KnowledgeIndex` 适配 Qdrant（dense + sparse 混合） | Spring AI 2.0.3 的 `QdrantVectorStore` 只支持 dense 单路，无法表达 sparse 关键词通道与「通用切片无 products 限定」的过滤语义，所以混合检索不走 `VectorStore` 实现；`VectorStore` 的 metadata filter 思路（`products / scenes` 下推）在本项目里由 Qdrant payload filter 等价实现 |
 
 JDK 21 + Spring Boot 4.1.3（Spring Framework 7 / Jakarta EE 11 / Tomcat 11）：`@ConfigurationProperties` 记录绑定、`ObjectMapper` 注入已切到 Jackson 3（`tools.jackson.*`），与 Spring AI 2.0.3 同源。
@@ -169,7 +170,7 @@ sessionId → turn → {
 两个设计点值得说：
 
 1. **`retrievals` 记录 `accepted=false` 的命中**。只记 citations 只能知道用了哪几篇，不知道有多少篇明明召回却被阈值挡下 —— 后者才是「引用准确率」的分母。
-2. **`sceneSource` 区分四种失败**：`rule-miss:low-confidence` / `rule-miss:call-failed` / `rule-miss:model-unknown` / `llm`。这四种在运维上的处理完全不同，混成一个「识别失败」就白记了。
+2. **`sceneSource` 区分失败原因**：`rule-miss:low-confidence` / `rule-miss:call-failed` / `rule-miss:model-unknown` / `rule-miss:invalid-json` / `rule-miss:invalid-schema` / `llm`。这些在运维上的处理完全不同，混成一个「识别失败」就白记了。
 
 字段按 trace → span → generation 的通用层级设计（model / promptVersion / usage / latency），接真模型之后外送观测平台只需加一个出口实现，不用改数据结构。
 
@@ -238,7 +239,8 @@ PILOT_INDEX_KIND=qdrant PILOT_QDRANT_URL=http://127.0.0.1:6333 java -jar target/
 
 契约是 `KnowledgeIndex`（`search / kind / embeddingStatus / indexStatus`）：memory、qdrant 两种实现，换底座不动编排与回归用例。几条硬规则：
 
-- **collection 维度必须与 embedding 一致**：不符时抛 `CollectionMismatch` 直接启动失败（换 collection 名重建，或显式 `pilot.index.qdrant.recreate-on-start=true`），不静默截断
+- **collection schema 校验完整**：已存在集合同时校验 dense 维度、`distance=Cosine`、`sparse` 通道三项，任一不符抛 `CollectionMismatch` 直接启动失败（换 collection 名重建，或显式 `pilot.index.qdrant.recreate-on-start=true`），不静默截断
+- **payload schema 启动期把关**：写入前校验知识切片必填字段（`docId/title/section/text/docType` 非空、`docVersion/apiId/effectiveAt` 非 null、`products/scenes` 为集合）；upsert 后回读 `points/count` 核对条数 + 抽样 scroll 校验 payload 字段与类型，不符抛 `SchemaViolation`（同样不降级），结果写进 `/api/index/status` 的 `lastVerification`
 - **Qdrant 连不上**：降级到内存检索不阻断对话，`/api/health` 的 `index` 会显示 `memory(degraded)`，`/api/index/status` 写明 `degraded / lastError`
 - **启动即对账**：删掉索引里有、知识源已没有的切片（删除同步优先），再按 `UUID(docId#section)` 幂等 upsert
 - **阈值按模式标定**：hash / bge-m3 的分数分布不同，`threshold` 不能跨模式复用
@@ -315,7 +317,7 @@ scripts/
 
 - **模型只在 S1 兜底**：场景识别由规则优先，模型仅处理口语化说法；其余环节全部确定性。
   **当前阶段模型与外部业务 API 统一 Mock**（见「运行」章节）：真实模型服务未经联调（本机无 key），`fixture` 与本地模拟网关验证的是调用、解析、校验与降级链路；`openai` 路径用本地网关验证了 Spring AI `ChatClient` 的鉴权头、system/user 消息、`response_format=json_object`、token 用量与 trace 落库；客户/产品/接口数据来自 `src/main/resources/data/*.json`，不连内部系统
-- **Qdrant 只用 hash 向量验证过**：`QdrantKnowledgeIndex` 已在 Qdrant 1.20.3 上跑通（18 切片同步、20/20 回归、删除同步、维度不符启动失败、Qdrant 停机降级），并随 Spring Boot 4.1.3 复测通过；真实 bge-m3（1024 维）未联调，Spring AI `EmbeddingModel` 路径仅用本地模拟 Ollama 服务验证了批量请求、维度校验与降级，`threshold` 也未对真实余弦重新标定
+- **Qdrant 只用 hash 向量验证过**：`QdrantKnowledgeIndex` 已在 Qdrant 1.20.3 上跑通（18 切片同步、20/20 回归、删除同步、维度/距离不符启动失败、payload 回读校验、Qdrant 停机降级），并随 Spring Boot 4.1.3 复测通过；真实 bge-m3（1024 维）未联调，Spring AI `EmbeddingModel` 路径仅用本地模拟 Ollama 服务验证了批量请求、维度校验与降级，`threshold` 也未对真实余弦重新标定
 - **RAG 维护层只落地了「启动同步」**：幂等的全量 upsert + 删除对账已有；Wiki 源同步、新 collection 校验后切别名、变更自动回归、未命中回流聚合仍在 `DESIGN.md` §5.6 规划中
 - `LocalSessionMutex` 只在单实例下成立，多实例必须换 Redis 锁
 - trace 只存内存环形缓冲 + 日志，没有做持久化与按维度聚合；落 ELK / ClickHouse 或走 OTLP 外送是按设计预留的下一步
